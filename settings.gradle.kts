@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "btc-chart-android"
+rootProject.name = "btc-chart-pro"
 include(":app")

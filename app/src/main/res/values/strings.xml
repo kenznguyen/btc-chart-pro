@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">BTC Chart của Toàn</string>
+    <string name="app_name">BTC Chart Pro</string>
 
     <string name="chart_symbol_short">%1$s · Perp</string>
 
@@ -26,44 +26,49 @@
     <string name="chart_attribution">Charts by TradingView</string>
     <string name="chart_indicators">Indicators</string>
     <string name="chart_history">History</string>
-    <string name="alert_history_title">Alert history</string>
-    <string name="alert_history_empty">No alerts yet</string>
-    <string name="alert_history_clear">Clear</string>
-    <string name="alert_history_close">Close</string>
-    <string name="alert_history_item">%1$s · %2$s %3$s · %4$s · RSI %5$s</string>
-    <string name="indicator_sonic">Sonic R (Swing Tool)</string>
-    <string name="indicator_rsi">RSI</string>
-    <string name="indicator_pac_length">PAC length</string>
-    <string name="indicator_signal_length">Signal EMA length</string>
-    <string name="indicator_bar_colors">Bar colors</string>
-    <string name="indicator_rsi_length">RSI length</string>
-    <string name="indicator_apply">Apply</string>
-    <string name="indicator_test_notification">Test notification</string>
-    <string name="indicator_boxes">Show sideway box</string>
-    <string name="indicator_section_swing">Swing Tool</string>
-    <string name="indicator_section_rsi">RSI</string>
-    <string name="indicator_section_box">Sideway box</string>
-    <string name="indicator_section_alerts">Alerts</string>
-    <string name="alert_mode_off">Off</string>
-    <string name="alert_mode_breakout">Breakout</string>
-    <string name="alert_mode_retest">Retest</string>
-    <string name="alert_mode_both">Both</string>
+
     <string name="alert_channel_monitor">Monitor BTC</string>
-    <string name="alert_channel">Retest alerts</string>
-    <string name="alert_monitor_title">Monitor theo dõi giá và RSI BTC</string>
-    <string name="alert_monitor_text">Giá %1$s · RSI %2$s</string>
-    <string name="alert_monitor_stale">Giá %1$s · RSI %2$s · Mất kết nối</string>
-    <string name="alert_monitor_muted">Muted</string>
-    <string name="alert_title">BTCUSDT.P retest</string>
-    <string name="alert_text">%1$s retest at %2$s · RSI %3$s</string>
-    <string name="alert_breakout_title">BTCUSDT.P breakout</string>
-    <string name="alert_breakout_text">%1$s breakout at %2$s · RSI %3$s</string>
-    <string name="alert_test_title">BTCUSDT.P test alert</string>
+    <string name="alert_channel">Strategy alerts</string>
+    <string name="alert_monitor_title">Theo dõi chiến lược BTC</string>
+    <string name="alert_monitor_text">Giá %1$s · %2$s</string>
+    <string name="alert_monitor_stale">Giá %1$s · %2$s · Mất kết nối</string>
+    <string name="alert_monitor_muted">Đã tạm tắt 1 giờ</string>
+    <string name="alert_action_open">Mở chart</string>
+    <string name="alert_action_mute">Tắt 1 giờ</string>
+    <string name="alert_strategy_title">BTCUSDT.P · %1$s</string>
+    <string name="alert_test_title">BTCUSDT.P · Thông báo thử</string>
     <string name="alert_test_text">Thông báo hoạt động · giá %1$s</string>
     <string name="alert_test_text_no_price">Thông báo hoạt động</string>
-    <string name="alert_direction_up">Upside</string>
-    <string name="alert_direction_down">Downside</string>
-    <string name="alert_action_open">Open chart</string>
-    <string name="alert_action_mute">Mute 1h</string>
-    <string name="alert_permission_denied">Notification permission is required for alerts</string>
+    <string name="alert_permission_denied">Cần quyền thông báo để nhận cảnh báo chiến lược</string>
+    <string name="alert_history_title">Lịch sử cảnh báo</string>
+    <string name="alert_history_empty">Chưa có cảnh báo</string>
+    <string name="alert_history_clear">Xoá</string>
+    <string name="alert_history_close">Đóng</string>
+
+    <string name="alert_mode_label">Chế độ cảnh báo</string>
+    <string name="alert_mode_off">Tắt</string>
+    <string name="alert_mode_entry">Entry</string>
+    <string name="alert_mode_exit">Exit</string>
+    <string name="alert_mode_all">Tất cả</string>
+    <string name="alert_toggle_long">LONG</string>
+    <string name="alert_toggle_short">SHORT</string>
+    <string name="alert_toggle_entry">Entry</string>
+    <string name="alert_toggle_dca">DCA</string>
+    <string name="alert_toggle_take_profit">Take Profit</string>
+    <string name="alert_toggle_soft_sl">Soft Stop Loss</string>
+    <string name="alert_toggle_emergency_sl">Emergency Stop Loss</string>
+    <string name="alert_toggle_sound">Âm thanh</string>
+    <string name="alert_toggle_vibration">Rung</string>
+    <string name="indicator_test_notification">Gửi thông báo thử</string>
+
+    <string name="indicator_bb">Bollinger Bands</string>
+    <string name="indicator_bb_period">BB period</string>
+    <string name="indicator_dmi">DMI &amp; ADX</string>
+    <string name="indicator_adx_threshold">ADX threshold: %1$d</string>
+    <string name="indicator_mfi_b" formatted="false">MFI &amp; %B</string>
+    <string name="indicator_apply">Apply</string>
+    <string name="indicator_section_bb">Bollinger Bands</string>
+    <string name="indicator_section_dmi">DMI &amp; ADX</string>
+    <string name="indicator_section_mfi_b" formatted="false">MFI &amp; %B</string>
+    <string name="indicator_section_alerts">Cảnh báo chiến lược</string>
 </resources>

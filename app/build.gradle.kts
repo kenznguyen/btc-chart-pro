@@ -39,16 +39,16 @@ gradle.taskGraph.whenReady {
 }
 
 android {
-    namespace = "com.example.btcchart"
+    namespace = "com.kenznguyen.btcchart"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.example.btcchart"
+        applicationId = "com.kenznguyen.btcchart"
         minSdk = 24
         targetSdk = 37
         // Tags override these: -PversionCode=... -PversionName=...
-        versionCode = providers.gradleProperty("versionCode").getOrNull()?.toIntOrNull() ?: 2
-        versionName = providers.gradleProperty("versionName").getOrNull() ?: "1.1"
+        versionCode = providers.gradleProperty("versionCode").getOrNull()?.toIntOrNull() ?: 3
+        versionName = providers.gradleProperty("versionName").getOrNull() ?: "1.2.0"
     }
 
     signingConfigs {
@@ -83,6 +83,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

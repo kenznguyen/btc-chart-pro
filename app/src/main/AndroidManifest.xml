@@ -21,7 +21,7 @@
             </intent-filter>
         </activity>
         <service
-            android:name=".notification.SidewayAlertService"
+            android:name=".notification.StrategyAlertService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
     </application>
