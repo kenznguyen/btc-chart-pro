@@ -135,6 +135,11 @@ internal fun latestClosedOpenTime(candles: List<Candle>): Long =
 internal fun defaultDialogTimeframes(primary: Timeframe): Pair<Timeframe, Timeframe> =
     primary to (if (primary == Timeframe.M15) Timeframe.H1 else Timeframe.M15)
 
+private const val MAX_CHART_EVENTS = 100
+
+internal fun limitStrategyEvents(events: List<StrategyEvent>, max: Int = MAX_CHART_EVENTS): List<StrategyEvent> =
+    events.takeLast(max)
+
 /** Candles for one timeframe, shared with the chart and the alert service. */
 @Composable
 private fun rememberCandles(timeframe: Timeframe): State<List<Candle>> =
@@ -176,7 +181,7 @@ fun ChartScreen(
                 .getString("events_json", null),
         )
     }
-    var strategyEvents by remember { mutableStateOf(cachedEvents?.second ?: emptyList()) }
+    var strategyEvents by remember { mutableStateOf(limitStrategyEvents(cachedEvents?.second ?: emptyList())) }
     var lastBackfillM15 by remember { mutableStateOf(cachedEvents?.first ?: 0L) }
     var fullscreen by remember { mutableStateOf<FullscreenMode?>(null) }
     var dialogTop by remember { mutableStateOf(state.selectedTimeframe) }
@@ -239,7 +244,7 @@ fun ChartScreen(
             .putString("events_json", encodeEventCache(latestClosedM15, merged))
             .apply()
         lastBackfillM15 = latestClosedM15
-        strategyEvents = merged
+        strategyEvents = limitStrategyEvents(merged)
     }
 
     LaunchedEffect(alertSettings.mode, notificationReady) {

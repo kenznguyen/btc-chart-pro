@@ -12,6 +12,9 @@ nến, Bollinger Bands, DMI/ADX và MFI &amp; %B.
 - Cảnh báo chiến lược chạy bằng foreground service: lọc theo `Off/Entry/Exit/All`,
   bật/tắt LONG/SHORT và từng loại sự kiện, âm thanh/rung, lịch sử trong app,
   action `Tắt 1 giờ` và `Mở chart` trên notification.
+- Hai chiến lược song song: RSI (cắt 30/70 + ROE ≥ 5%) và MFI (combined cắt 10/60 + ADX màu + ROE ≥ 5%);
+  mỗi nhóm lệnh gắn nguồn (`RSI`/`MFI`), hiển thị trên marker chart và thông báo.
+- Giới hạn 100 marker gần nhất trên chart; cache sự kiện để mở app ngay có nhãn.
 - Dark mode theo hệ thống, nhớ mức zoom riêng cho từng khung thời gian.
 - Không cần API key: chỉ dùng dữ liệu công khai của Binance.
 

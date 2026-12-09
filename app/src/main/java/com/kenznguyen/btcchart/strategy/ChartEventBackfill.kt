@@ -20,7 +20,9 @@ internal fun mergeStrategyEvents(
     persisted: List<StrategyEvent>,
     backfilled: List<StrategyEvent>,
 ): List<StrategyEvent> = (persisted + backfilled)
-    .distinctBy { it.dedupeKey }
+    .groupBy { it.dedupeKey }
+    .values
+    .map { events -> events.firstOrNull { it.source != null } ?: events.first() }
     .sortedBy { it.candleTime }
 
 internal fun shouldBackfill(lastProcessed: Long, latestClosed: Long): Boolean =
@@ -39,9 +41,14 @@ internal fun encodeEventCache(latestClosed: Long, events: List<StrategyEvent>): 
             .put("note", e.note)
             .put("netPnl", e.netPnl ?: JSONObject.NULL)
             .put("fees", e.fees ?: JSONObject.NULL)
-            .put("groupKey", e.groupKey))
+            .put("groupKey", e.groupKey)
+            .put("source", e.source ?: JSONObject.NULL))
     }
-    return JSONObject().put("latestClosed", latestClosed).put("events", array).toString()
+    return JSONObject()
+        .put("version", CACHE_VERSION)
+        .put("latestClosed", latestClosed)
+        .put("events", array)
+        .toString()
 }
 
 internal fun decodeEventCache(raw: String?): Pair<Long, List<StrategyEvent>>? = try {
@@ -49,7 +56,7 @@ internal fun decodeEventCache(raw: String?): Pair<Long, List<StrategyEvent>>? = 
     else {
         val root = JSONObject(raw)
         val latest = root.optLong("latestClosed", 0L)
-        if (latest <= 0L) null
+        if (root.optInt("version", 0) != CACHE_VERSION || latest <= 0L) null
         else {
             val array = root.optJSONArray("events") ?: JSONArray()
             val events = (0 until array.length()).mapNotNull { i ->
@@ -64,6 +71,8 @@ internal fun decodeEventCache(raw: String?): Pair<Long, List<StrategyEvent>>? = 
                     netPnl = if (e.isNull("netPnl")) null else e.optDouble("netPnl"),
                     fees = if (e.isNull("fees")) null else e.optDouble("fees"),
                     groupKey = e.optString("groupKey"),
+                    source = if (e.isNull("source")) null else
+                        e.optString("source").takeIf { it == "RSI" || it == "MFI" },
                 )
             }
             latest to events
@@ -74,3 +83,4 @@ internal fun decodeEventCache(raw: String?): Pair<Long, List<StrategyEvent>>? = 
 }
 
 private const val MAX_CACHE_EVENTS = 60
+private const val CACHE_VERSION = 2

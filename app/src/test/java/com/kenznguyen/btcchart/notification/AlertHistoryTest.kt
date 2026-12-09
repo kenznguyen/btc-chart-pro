@@ -15,6 +15,7 @@ class AlertHistoryTest {
             price = 101.5,
             roePct = 5.2,
             note = "PnL ròng; phí 0.10 | ROE sau phí 5.20%",
+            source = "RSI",
         )
         assertEquals(record, AlertRecord.fromJson(record.toJson()))
     }
@@ -25,6 +26,7 @@ class AlertHistoryTest {
         val copy = AlertRecord.fromJson(record.toJson())!!
         assertNull(copy.side)
         assertNull(copy.roePct)
+        assertNull(copy.source)
         assertEquals("DCA", copy.kind)
     }
 
@@ -34,6 +36,14 @@ class AlertHistoryTest {
         assertTrue(parseAlertHistory("not json").isEmpty())
         assertTrue(parseAlertHistory("{}").isEmpty())
         assertTrue(parseAlertHistory("[{\"kind\":\"DCA\"}]").isEmpty())
+    }
+
+    @Test
+    fun strategyTagShowsSource() {
+        assertEquals("R", strategyTag("RSI"))
+        assertEquals("M", strategyTag("MFI"))
+        assertNull(strategyTag(null))
+        assertNull(strategyTag(""))
     }
 
     @Test

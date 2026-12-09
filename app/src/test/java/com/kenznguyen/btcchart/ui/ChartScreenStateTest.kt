@@ -2,6 +2,7 @@ package com.kenznguyen.btcchart.ui
 
 import com.kenznguyen.btcchart.data.ConnectionState
 import com.kenznguyen.btcchart.domain.Timeframe
+import com.kenznguyen.btcchart.strategy.StrategyEvent
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -56,5 +57,16 @@ class ChartScreenStateTest {
         assertEquals(Timeframe.M15 to Timeframe.H1, defaultDialogTimeframes(Timeframe.M15))
         assertEquals(Timeframe.H1 to Timeframe.M15, defaultDialogTimeframes(Timeframe.H1))
         assertEquals(Timeframe.D1 to Timeframe.M15, defaultDialogTimeframes(Timeframe.D1))
+    }
+
+    @Test
+    fun strategyEventsAreCappedToLatest() {
+        val events = (1..150).map { i ->
+            StrategyEvent("LONG ENTRY", "LONG", i.toDouble(), i.toLong(), source = "MFI")
+        }
+        val limited = limitStrategyEvents(events, 100)
+        assertEquals(100, limited.size)
+        assertEquals(51L, limited.first().candleTime)
+        assertEquals(150L, limited.last().candleTime)
     }
 }

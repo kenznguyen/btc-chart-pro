@@ -27,6 +27,29 @@ class EventCacheTest {
     }
 
     @Test
+    fun eventCachePreservesStrategySource() {
+        val events = listOf(
+            StrategyEvent("TAKE PROFIT", "LONG", 105.0, 2_000L, 5.0, source = "RSI"),
+        )
+        val (_, restored) = decodeEventCache(encodeEventCache(2_000L, events))!!
+
+        assertEquals("RSI", restored.single().source)
+    }
+
+    @Test
+    fun legacyCacheWithoutVersionIsIgnored() {
+        assertNull(decodeEventCache("""{"latestClosed":1000,"events":[]}"""))
+    }
+
+    @Test
+    fun mergePrefersTheEventWithASource() {
+        val enriched = StrategyEvent("TAKE PROFIT", "LONG", 100.0, 200L, groupKey = "g1", source = "RSI")
+        val legacy = StrategyEvent("TAKE PROFIT", "LONG", 100.0, 200L, groupKey = "g1")
+
+        assertEquals(listOf(enriched), mergeStrategyEvents(listOf(legacy), listOf(enriched)))
+    }
+
+    @Test
     fun shouldBackfillOnlyForNewOrUnknownClosedCandles() {
         assertFalse(shouldBackfill(1_000L, 1_000L))
         assertTrue(shouldBackfill(1_000L, 2_000L))

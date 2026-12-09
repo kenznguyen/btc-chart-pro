@@ -13,6 +13,7 @@ internal data class AlertRecord(
     val price: Double,
     val roePct: Double?,
     val note: String,
+    val source: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("postedAt", postedAt)
@@ -21,6 +22,7 @@ internal data class AlertRecord(
         .put("price", price)
         .put("roePct", roePct ?: JSONObject.NULL)
         .put("note", note)
+        .put("source", source ?: JSONObject.NULL)
 
     companion object {
         fun fromJson(value: JSONObject): AlertRecord? {
@@ -34,12 +36,20 @@ internal data class AlertRecord(
                 price = price,
                 roePct = if (value.isNull("roePct")) null else value.optDouble("roePct").takeIf { it.isFinite() },
                 note = value.optString("note"),
+                source = if (value.isNull("source")) null else value.optString("source").takeIf { it.isNotBlank() },
             )
         }
     }
 }
 
 internal const val MAX_ALERT_HISTORY = 100
+
+internal fun strategyTag(source: String?): String? = when (source) {
+    "RSI" -> "R"
+    "MFI" -> "M"
+    else -> null
+}
+
 private const val PREFS = "alert_state"
 private const val HISTORY_KEY = "history_json"
 private const val MUTE_KEY = "mute_until"
@@ -75,6 +85,7 @@ internal fun appendAlertHistory(context: Context, event: StrategyEvent) {
         price = event.price,
         roePct = event.roePct?.takeIf { it.isFinite() },
         note = event.note,
+        source = event.source,
     )
     val next = (listOf(record) + loadAlertHistory(context)).take(MAX_ALERT_HISTORY)
     synchronized(historyLock) {

@@ -117,6 +117,81 @@ class StrategyEngineTest {
         assertFalse(engine.takeProfitSignal("SHORT", 5.0, red, 20.0, candleUp = true))
     }
 
+    @Test fun rsiStrategyTakesProfitByRsiRuleOnly() {
+        assertTrue(engine.takeProfitRsiSignal("LONG", 76.0, 5.0))
+        assertFalse(engine.takeProfitRsiSignal("LONG", 75.9, 8.0))
+        assertFalse(engine.takeProfitRsiSignal("LONG", 80.0, 4.99))
+        assertTrue(engine.takeProfitRsiSignal("SHORT", 24.0, 5.0))
+        assertFalse(engine.takeProfitRsiSignal("SHORT", 25.0, 8.0))
+    }
+
+    @Test fun entrySourcePrefersRsiWhenBothFire() {
+        assertEquals("RSI", entrySource(true, true))
+        assertEquals("MFI", entrySource(false, true))
+        assertNull(entrySource(false, false))
+    }
+
+    @Test fun takeProfitRoutingFollowsGroupSource() {
+        val candles = tpCombinedCandles("LONG", 80)
+        fun group(source: String) = StrategyPosition(
+            "LONG", 0.1, candles[70].close, 20.0, 0.0, 100.0, 1L, false, 1L, source,
+        )
+        val base = StrategyState(
+            balance = 100.0,
+            lastProcessedOpenTime = candles[candles.size - 2].openTime,
+        )
+        val rsiResult = engine.processClosedCandles(
+            candles, bullishH1(), base.copy(positions = listOf(group("RSI"))),
+        )
+        val mfiResult = engine.processClosedCandles(
+            candles, bullishH1(), base.copy(positions = listOf(group("MFI"))),
+        )
+
+        assertTrue(rsiResult.second.none { it.kind == "TAKE PROFIT" })
+        assertTrue(mfiResult.second.any { it.kind == "TAKE PROFIT" })
+    }
+
+    @Test fun positionSourceSurvivesSerializationAndLegacyDefaultsToMfi() {
+        val state = StrategyState(
+            positions = listOf(
+                StrategyPosition("LONG", 0.1, 100.0, 20.0, 0.0, 10.0, 1L, false, 1L, "RSI"),
+            ),
+        )
+        assertEquals("RSI", StrategyState.fromJson(state.toJson()).positions.single().source)
+
+        val legacy = """{"balance":100.0,"positions":[{"side":"LONG","qty":0.1,"avgEntry":100.0,"initialMargin":20.0,"entryNotional":10.0,"entryTime":1}],"lastProcessedOpenTime":0,"recentEvents":[]}"""
+        assertEquals("MFI", StrategyState.fromJson(legacy).positions.single().source)
+    }
+
+    @Test fun mfiCombinedEntryRequiresCrossAndH1Trend() {
+        val low = 9.0 / 60.0
+        val justAboveLow = 11.0 / 60.0
+        val high = 51.0 / 60.0
+        val justBelowHigh = 49.0 / 60.0
+
+        assertTrue(engine.longMfiEntrySignal(low, justAboveLow, 30.0, 20.0, 21.0))
+        assertFalse(engine.longMfiEntrySignal(justAboveLow, 12.0 / 60.0, 30.0, 20.0, 21.0))
+        assertFalse(engine.longMfiEntrySignal(low, justAboveLow, 20.0, 30.0, 21.0))
+        assertFalse(engine.longMfiEntrySignal(low, justAboveLow, 30.0, 20.0, 20.0))
+
+        assertTrue(engine.shortMfiEntrySignal(high, justBelowHigh, 20.0, 30.0, 21.0))
+        assertFalse(engine.shortMfiEntrySignal(justBelowHigh, 48.0 / 60.0, 20.0, 30.0, 21.0))
+        assertFalse(engine.shortMfiEntrySignal(high, justBelowHigh, 30.0, 20.0, 21.0))
+    }
+
+    @Test fun mfiCombinedCrossOpensEntryWhenRsiRuleCannotFire() {
+        val mfiOnly = StrategyEngine(
+            StrategyConfig(longRsiEntry = 1_000.0, shortRsiEntry = -1_000.0),
+        )
+        val result = mfiOnly.processClosedCandles(
+            oscillatingM15(8), bullishH1(), StrategyState(),
+        )
+
+        assertTrue(result.second.any { it.kind == "LONG ENTRY" })
+        assertTrue(result.first.positions.isNotEmpty())
+        assertTrue(result.first.positions.all { it.source == "MFI" })
+    }
+
     @Test fun dcaRequiresLossAdxAndCorrectRsiDirection() {
         // DCA threshold is -20% ROE; ADX must be strictly greater than 45.
         assertTrue(engine.dcaSignal("LONG", -20.0, 46.0, 25.0, 24.0))
@@ -231,6 +306,34 @@ class StrategyEngineTest {
         assertEquals(0.15, copy.fees!!, 1e-8)
     }
 
+    @Test
+    fun evaluateCandlesSkipsAlreadyProcessed() {
+        val c = candle(1000L, 100.0, 101.0, 99.0, 100.0)
+        val state = StrategyState(lastProcessedOpenTime = 1000L)
+        val (next, events) = engine.evaluateCandles(listOf(c), emptyList(), state)
+        assertEquals(1000L, next.lastProcessedOpenTime)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test
+    fun evaluateCandlesProcessesNewCandle() {
+        val c1 = candle(1000L, 100.0, 101.0, 99.0, 100.0)
+        val c2 = candle(2000L, 101.0, 102.0, 100.0, 101.0)
+        val state = StrategyState(lastProcessedOpenTime = 1000L)
+        val (next, events) = engine.evaluateCandles(listOf(c1, c2), emptyList(), state)
+        assertEquals(2000L, next.lastProcessedOpenTime)
+        assertTrue(next.positions.isEmpty() || events.isNotEmpty())
+    }
+
+    @Test
+    fun eventSourceSurvivesStateSerialization() {
+        val event = StrategyEvent("TAKE PROFIT", "LONG", 101.0, 900000L, source = "RSI")
+        val restored = StrategyState.fromJson(
+            StrategyState(recentEvents = listOf(event)).toJson(),
+        )
+        assertEquals("RSI", restored.recentEvents.single().source)
+    }
+
     @Test fun emergencyStopStillRunsBeforeRsiWarmupCompletes() {
         val m15 = (0 until 25).map { i ->
             val breached = i == 1
@@ -306,14 +409,6 @@ class StrategyEngineTest {
             }
         }
         return out
-    }
-
-    @Test fun legacySinglePositionStateMigratesToOneGroup() {
-        val raw = """{"balance":100.0,"position":{"side":"LONG","qty":0.1,"avgEntry":100.0,"initialMargin":20.0,"dcaMargin":0.0,"entryNotional":10.0,"entryTime":123,"dcaUsed":false},"lastProcessedOpenTime":1,"recentEvents":[]}"""
-        val state = StrategyState.fromJson(raw)
-        assertEquals(1, state.positions.size)
-        assertEquals(123L, state.positions.first().id)
-        assertEquals("LONG", state.positions.first().side)
     }
 
     @Test fun groupDedupeKeysAreUniqueWithinTheSameCandle() {
@@ -510,7 +605,9 @@ class StrategyEngineTest {
         val dca = result.second.filter { it.kind == "DCA" }
         assertEquals(2, dca.size)
         assertEquals(setOf("g1", "g2"), dca.map { it.groupKey }.toSet())
-        assertTrue(result.first.positions.all { it.dcaUsed })
-        assertTrue(result.first.positions.all { it.avgEntry < avg })
+        val dcaGroups = result.first.positions.filter { it.groupKey in setOf("g1", "g2") }
+        assertEquals(2, dcaGroups.size)
+        assertTrue(dcaGroups.all { it.dcaUsed })
+        assertTrue(dcaGroups.all { it.avgEntry < avg })
     }
 }

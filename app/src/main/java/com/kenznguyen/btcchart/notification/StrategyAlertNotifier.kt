@@ -111,7 +111,8 @@ internal object StrategyAlertNotifier {
             "Giá " + String.format(Locale.US, "%,.2f", event.price) + " USDT",
             roe,
         ).joinToString(" · ") + if (event.note.isNotBlank()) "\n" + event.note else ""
-        val title = context.getString(R.string.alert_strategy_title, event.kind)
+        val tag = strategyTag(event.source)
+        val title = context.getString(R.string.alert_strategy_title, if (tag != null) "$tag ${event.kind}" else event.kind)
         val notification = NotificationCompat.Builder(context, ALERT_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_notify)
             .setContentTitle(title)

@@ -70,7 +70,7 @@ class StrategyAlertService : Service() {
     private var muteUntil = 0L
     private var lastMonitorAt = 0L
 
-    private val prefs by lazy { getSharedPreferences("strategy_state_v1", Context.MODE_PRIVATE) }
+    private val prefs by lazy { StrategyPrefs(SharedPreferenceStore(this.getSharedPreferences("strategy_state_v1", Context.MODE_PRIVATE))) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -78,8 +78,8 @@ class StrategyAlertService : Service() {
         super.onCreate()
         StrategyAlertNotifier.createChannels(this)
         muteUntil = loadMuteUntil(this)
-        lastState = StrategyState.fromJson(prefs.getString(STATE_KEY, null))
-        latestPrice = prefs.getString(LAST_PRICE_KEY, null)?.toDoubleOrNull()
+        lastState = StrategyState.fromJson(prefs.loadState())
+        latestPrice = prefs.loadLastPrice()?.toDoubleOrNull()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -175,13 +175,13 @@ class StrategyAlertService : Service() {
         if (closed.size < MIN_WARMUP_CANDLES || h1List.none { it.isClosed }) return
         val latestClosed = closed.last().openTime
         if (latestClosed <= lastEvaluatedM15) return
-        var state = StrategyState.fromJson(prefs.getString(STATE_KEY, null))
+        var state = StrategyState.fromJson(prefs.loadState())
         if (state.lastProcessedOpenTime == 0L && closed.size >= 2) {
             // Warm up indicators on history but only act on the newest closed candle.
             state = state.copy(lastProcessedOpenTime = closed[closed.size - 2].openTime)
         }
         val (next, events) = engine.processClosedCandles(m15List, h1List, state)
-        prefs.edit().putString(STATE_KEY, next.toJson()).apply()
+        prefs.saveState(next.toJson())
         lastState = next
         lastEvaluatedM15 = latestClosed
         events.forEach(::maybeNotify)
@@ -192,10 +192,10 @@ class StrategyAlertService : Service() {
         val settings = loadAlertSettings(this)
         if (!settings.allows(event.kind, event.side)) return
         val key = event.dedupeKey + ":" + (event.side ?: "FLAT")
-        val sent = LinkedHashSet(prefs.getStringSet(NOTIFIED_KEYS, emptySet()).orEmpty())
+        val sent = LinkedHashSet(prefs.loadNotifiedKeys())
         if (!sent.add(key)) return
         while (sent.size > MAX_NOTIFIED_KEYS) sent.remove(sent.first())
-        prefs.edit().putStringSet(NOTIFIED_KEYS, sent).apply()
+        prefs.saveNotifiedKeys(sent)
         appendAlertHistory(this, event)
         if (System.currentTimeMillis() < muteUntil) return
         StrategyAlertNotifier.notifyStrategyEvent(this, event, settings)
@@ -216,7 +216,7 @@ class StrategyAlertService : Service() {
         val now = System.currentTimeMillis()
         if (!force && now - lastMonitorAt < MONITOR_THROTTLE_MS) return
         lastMonitorAt = now
-        latestPrice?.let { prefs.edit().putString(LAST_PRICE_KEY, it.toString()).apply() }
+        latestPrice?.let { prefs.saveLastPrice(it.toString()) }
         StrategyAlertNotifier.updateMonitor(this, latestPrice, summary(), stale, now < muteUntil)
     }
 

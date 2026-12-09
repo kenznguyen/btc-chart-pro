@@ -11,7 +11,7 @@ data class StrategyPosition(
     val side: String, val qty: Double, val avgEntry: Double,
     val initialMargin: Double, val dcaMargin: Double, val entryNotional: Double,
     val entryTime: Long, val dcaUsed: Boolean,
-    val id: Long = 0L,
+    val id: Long = 0L, val source: String = "MFI",
 ) {
     val reservedMargin: Double get() = initialMargin + dcaMargin
     val groupKey: String get() = "g${if (id != 0L) id else entryTime}"
@@ -21,7 +21,7 @@ data class StrategyEvent(
     val kind: String, val side: String?, val price: Double, val candleTime: Long,
     val roePct: Double? = null, val note: String = "",
     val netPnl: Double? = null, val fees: Double? = null,
-    val groupKey: String = ""
+    val groupKey: String = "", val source: String? = null,
 ) {
     val dedupeKey: String get() = kind + ":" + candleTime + ":" + groupKey
 }
@@ -43,7 +43,8 @@ data class StrategyState(
             array.put(JSONObject()
                 .put("id", p.id).put("side", p.side).put("qty", p.qty).put("avgEntry", p.avgEntry)
                 .put("initialMargin", p.initialMargin).put("dcaMargin", p.dcaMargin)
-                .put("entryNotional", p.entryNotional).put("entryTime", p.entryTime).put("dcaUsed", p.dcaUsed))
+                .put("entryNotional", p.entryNotional).put("entryTime", p.entryTime).put("dcaUsed", p.dcaUsed)
+                .put("source", p.source))
         }
         root.put("positions", array)
         val events = JSONArray()
@@ -52,7 +53,7 @@ data class StrategyState(
                 .put("price", e.price).put("candleTime", e.candleTime)
                 .put("roePct", e.roePct ?: JSONObject.NULL).put("note", e.note)
                 .put("netPnl", e.netPnl ?: JSONObject.NULL).put("fees", e.fees ?: JSONObject.NULL)
-                .put("groupKey", e.groupKey))
+                .put("groupKey", e.groupKey).put("source", e.source ?: JSONObject.NULL))
         }
         return root.put("recentEvents", events).toString()
     }
@@ -66,10 +67,6 @@ data class StrategyState(
                     (0 until array.length()).mapNotNull { i -> parsePosition(array.optJSONObject(i) ?: return@mapNotNull null) }
                         .forEach { positions += it }
                 }
-                // Legacy single-position state from earlier APK versions.
-                if (positions.isEmpty()) {
-                    parsePosition(root.optJSONObject("position"))?.let { positions += it }
-                }
                 val arr = root.optJSONArray("recentEvents") ?: JSONArray()
                 val events = (0 until arr.length()).mapNotNull { i ->
                     val e = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -78,7 +75,9 @@ data class StrategyState(
                         if (e.isNull("roePct")) null else e.optDouble("roePct"), e.optString("note"),
                         if (e.isNull("netPnl")) null else e.optDouble("netPnl"),
                         if (e.isNull("fees")) null else e.optDouble("fees"),
-                        e.optString("groupKey"))
+                        e.optString("groupKey"),
+                        if (e.isNull("source")) null else
+                            e.optString("source").takeIf { it == "RSI" || it == "MFI" })
                 }
                 StrategyState(root.optDouble("balance", 100.0), positions,
                     root.optLong("lastProcessedOpenTime", 0L), events)
@@ -90,7 +89,8 @@ data class StrategyState(
             StrategyPosition(it.getString("side"), it.getDouble("qty"), it.getDouble("avgEntry"),
                 it.getDouble("initialMargin"), it.optDouble("dcaMargin", 0.0),
                 it.getDouble("entryNotional"), entryTime, it.optBoolean("dcaUsed", false),
-                it.optLong("id", entryTime))
+                it.optLong("id", entryTime),
+                it.optString("source").takeIf { s -> s == "RSI" || s == "MFI" } ?: "MFI")
         }
     }
 }
@@ -109,7 +109,7 @@ data class StrategyConfig(
     val leverage: Double = 13.0, val rsiLength: Int = 14, val dmiLength: Int = 14,
     val adxSmoothing: Int = 14, val h1AdxEntry: Double = 20.0,
     val longRsiEntry: Double = 30.0, val shortRsiEntry: Double = 70.0,
-    val tpRoe: Double = 5.0,
+    val longRsiTp: Double = 76.0, val shortRsiTp: Double = 24.0, val tpRoe: Double = 5.0,
     val dcaRoe: Double = -20.0, val dcaAdx: Double = 45.0,
     val shortDcaRsi: Double = 80.0, val longDcaRsi: Double = 20.0,
     val softSlRoe: Double = -35.0, val emergencySlRoe: Double = -90.0,
@@ -117,6 +117,12 @@ data class StrategyConfig(
     val dcaMarginRatio: Double = 1.00, val feeRate: Double = 0.0005,
     val slippageBps: Double = 5.0, val maxPyramidGroups: Int = 6
 )
+
+internal fun entrySource(rsiHit: Boolean, mfiHit: Boolean): String? = when {
+    rsiHit -> "RSI"
+    mfiHit -> "MFI"
+    else -> null
+}
 
 /** Signal-only implementation of the Python bot/backtest rules. Never places orders. */
 class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
@@ -238,8 +244,11 @@ class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
             val stateBeforeCandle = state
             val prevRsi = mi[i - 1].rsi
             val rsi = mi[i].rsi
+            val prevCombined = mi[i - 1].mfiBProduct
+            val combined = mi[i].mfiBProduct
             val adx = mi[i].adx
             val hasRsi = prevRsi != null && rsi != null
+            val hasCombined = prevCombined != null && combined != null
 
             val hourBucket = c.openTime - c.openTime % 3_600_000L
             while (hidx + 1 < hours.size && hours[hidx + 1].openTime < hourBucket) hidx++
@@ -249,10 +258,18 @@ class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
             val ha = if (hasPriorClosedHour) hi.getOrNull(hidx)?.adx else null
             val hasHourIndicators = hp != null && hm != null && ha != null
 
-            val goLong = hasRsi && hasHourIndicators && adx != null &&
+            val rsiLongHit = hasHourIndicators && adx != null && hasRsi &&
                 longEntrySignal(prevRsi!!, rsi!!, hp!!, hm!!, ha!!)
-            val goShort = hasRsi && hasHourIndicators && adx != null &&
+            val mfiLongHit = hasHourIndicators && adx != null && hasCombined &&
+                longMfiEntrySignal(prevCombined!!, combined!!, hp!!, hm!!, ha!!)
+            val rsiShortHit = hasHourIndicators && adx != null && hasRsi &&
                 shortEntrySignal(prevRsi!!, rsi!!, hp!!, hm!!, ha!!)
+            val mfiShortHit = hasHourIndicators && adx != null && hasCombined &&
+                shortMfiEntrySignal(prevCombined!!, combined!!, hp!!, hm!!, ha!!)
+            val longSource = entrySource(rsiLongHit, mfiLongHit)
+            val shortSource = entrySource(rsiShortHit, mfiShortHit)
+            val goLong = longSource != null
+            val goShort = shortSource != null
 
             var groups = state.positions.toMutableList()
 
@@ -268,7 +285,7 @@ class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
                     "Nhóm ${p.groupKey} · PnL ròng ước tính " + "%.4f".format(net) +
                         " USDT; phí " + "%.4f".format(fees) + " USDT; ROE sau phí " +
                         "%.2f".format(closedRoe) + "%",
-                    netPnl = net, fees = fees, groupKey = p.groupKey)
+                    netPnl = net, fees = fees, groupKey = p.groupKey, source = p.source)
                 emitted += ev
                 state = addEvent(state, ev)
             }
@@ -307,14 +324,18 @@ class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
                 groups = kept
             }
 
-            // 3. Take Profit — only groups that individually satisfy RSI + ROE.
-            if (groups.isNotEmpty() && rsi != null) {
+            if (groups.isNotEmpty()) {
                 val kept = mutableListOf<StrategyPosition>()
                 groups.forEach { p ->
                     val roe = roeFor(p.side, p.avgEntry, c.close)
-                    if (takeProfitSignal(
+                    val hit = if (p.source == "RSI") {
+                        rsi != null && takeProfitRsiSignal(p.side, rsi, roe)
+                    } else {
+                        takeProfitSignal(
                             p.side, roe, mi[i], mi.getOrNull(i - 1)?.adx, c.close >= c.open,
-                        )) {
+                        )
+                    }
+                    if (hit) {
                         val fill = executionFillPrice(c.close, if (p.side == "LONG") "SELL" else "BUY")
                         closeGroup(p, fill, "TAKE PROFIT", roe)
                     } else kept += p
@@ -324,7 +345,8 @@ class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
 
             // 4. New pyramid group — same direction only, capped, with a cumulative margin guard.
             val side = if (goLong) "LONG" else if (goShort) "SHORT" else null
-            if (side != null && groups.size < config.maxPyramidGroups && state.balance > 0.0 &&
+            val source = if (goLong) longSource else shortSource
+            if (side != null && source != null && groups.size < config.maxPyramidGroups && state.balance > 0.0 &&
                 groups.all { it.side == side }) {
                 val margin = state.balance * config.entryMarginPct
                 val available = max(0.0, state.balance - groups.sumOf { it.reservedMargin })
@@ -332,12 +354,12 @@ class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
                     val fill = executionFillPrice(c.close, if (side == "LONG") "BUY" else "SELL")
                     val qty = margin * config.leverage / fill
                     val p = StrategyPosition(side, qty, fill, margin, 0.0, qty * fill,
-                        c.openTime, false, c.openTime)
+                        c.openTime, false, c.openTime, source)
                     groups += p
                     val ev = StrategyEvent("$side ENTRY", side, fill, c.openTime,
                         note = "Nhóm ${p.groupKey} · Margin mô phỏng " + "%.2f".format(margin) +
                             " USDT; giá khớp đã tính trượt giá; khối lượng " + "%.8f".format(qty) + " BTC",
-                        groupKey = p.groupKey)
+                        groupKey = p.groupKey, source = source)
                     emitted += ev
                     state = addEvent(state, ev)
                 }
@@ -362,7 +384,7 @@ class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
                     val ev = StrategyEvent("DCA", p.side, fill, c.openTime, roe,
                         "Nhóm ${p.groupKey} · DCA margin " + "%.2f".format(addMargin) +
                             " USDT; đã tính trượt giá; giá vốn TB " + "%.2f".format(avg),
-                        groupKey = p.groupKey)
+                        groupKey = p.groupKey, source = p.source)
                     emitted += ev
                     state = addEvent(state, ev)
                 }
@@ -374,6 +396,13 @@ class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
         return state to emitted
     }
 
+    fun evaluateCandles(
+        m15: List<Candle>,
+        h1: List<Candle>,
+        oldState: StrategyState,
+    ): Pair<StrategyState, List<StrategyEvent>> =
+        processClosedCandles(m15, h1, oldState)
+
     fun longEntrySignal(previousRsi: Double, rsi: Double, h1PlusDi: Double, h1MinusDi: Double, h1Adx: Double): Boolean =
         h1PlusDi > h1MinusDi && h1Adx > config.h1AdxEntry &&
             previousRsi <= config.longRsiEntry && rsi > config.longRsiEntry
@@ -381,6 +410,18 @@ class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
     fun shortEntrySignal(previousRsi: Double, rsi: Double, h1PlusDi: Double, h1MinusDi: Double, h1Adx: Double): Boolean =
         h1MinusDi > h1PlusDi && h1Adx > config.h1AdxEntry &&
             previousRsi >= config.shortRsiEntry && rsi < config.shortRsiEntry
+
+    fun takeProfitRsiSignal(side: String, rsi: Double, roePct: Double): Boolean =
+        roePct >= config.tpRoe &&
+            (if (side == "LONG") rsi >= config.longRsiTp else rsi <= config.shortRsiTp)
+
+    fun longMfiEntrySignal(previousCombined: Double, combined: Double, h1PlusDi: Double, h1MinusDi: Double, h1Adx: Double): Boolean =
+        h1PlusDi > h1MinusDi && h1Adx > config.h1AdxEntry &&
+            previousCombined <= MFI_B_LOW && combined > MFI_B_LOW
+
+    fun shortMfiEntrySignal(previousCombined: Double, combined: Double, h1PlusDi: Double, h1MinusDi: Double, h1Adx: Double): Boolean =
+        h1MinusDi > h1PlusDi && h1Adx > config.h1AdxEntry &&
+            previousCombined >= MFI_B_HIGH && combined < MFI_B_HIGH
 
     /**
      * TP follows the MFI/%B combined zone plus ADX trend colour, not RSI.
@@ -465,8 +506,9 @@ class StrategyEngine(val config: StrategyConfig = StrategyConfig()) {
     }
 
     companion object {
-        /** Combined equivalents of MFI 76/24 on the app's -1/3..4/3 scale. */
         private val COMBINED_HIGH = 56.0 / 60.0
         private val COMBINED_LOW = 4.0 / 60.0
+        private val MFI_B_LOW = 10.0 / 60.0
+        private val MFI_B_HIGH = 50.0 / 60.0
     }
 }

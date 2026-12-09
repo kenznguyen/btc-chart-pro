@@ -94,23 +94,45 @@ private fun createChartHost(
  * The Compose side owns data/settings/viewport; the JS side owns drawing, pan and crosshair.
  * [resetRequest] is an incrementing token: any change resets to the latest 80 candles.
  */
-private fun strategyEventLabel(event: StrategyEvent): String = when {
-    event.kind.contains("EMERGENCY", ignoreCase = true) -> "E-SL"
-    event.kind.contains("SOFT SL", ignoreCase = true) -> "S-SL"
-    event.kind.contains("TAKE", ignoreCase = true) -> "TP"
-    event.kind.contains("DCA", ignoreCase = true) -> "DCA"
-    event.side == "LONG" -> "LONG"
-    event.side == "SHORT" -> "SHORT"
-    else -> event.kind.take(6)
+internal fun strategyEventLabel(event: StrategyEvent): String {
+    val kind = when {
+        event.kind.contains("EMERGENCY", ignoreCase = true) -> "E-SL"
+        event.kind.contains("SOFT SL", ignoreCase = true) -> "S-SL"
+        event.kind.contains("TAKE", ignoreCase = true) -> "TP"
+        event.kind.contains("DCA", ignoreCase = true) -> "DCA"
+        event.side == "LONG" -> "LONG"
+        event.side == "SHORT" -> "SHORT"
+        else -> event.kind.take(6)
+    }
+    val tag = when (event.source) {
+        "RSI" -> "R"
+        "MFI" -> "M"
+        else -> null
+    }
+    return if (tag == null) kind else "$tag·$kind"
 }
 
-private fun strategyEventColor(event: StrategyEvent): String = when {
-    event.kind.contains("SL", ignoreCase = true) -> "#FF647C"
-    event.kind.contains("TAKE", ignoreCase = true) -> "#FFC857"
-    event.kind.contains("DCA", ignoreCase = true) -> "#9B8AFB"
-    event.side == "LONG" -> "#20C997"
-    event.side == "SHORT" -> "#FF647C"
-    else -> "#91A0B5"
+internal fun strategyEventColor(event: StrategyEvent): String {
+    val base = when {
+        event.kind.contains("SL", ignoreCase = true) -> "#FF647C"
+        event.kind.contains("TAKE", ignoreCase = true) -> "#FFC857"
+        event.kind.contains("DCA", ignoreCase = true) -> "#9B8AFB"
+        event.side == "LONG" -> "#20C997"
+        event.side == "SHORT" -> "#FF647C"
+        else -> "#91A0B5"
+    }
+    return when (event.source) {
+        "RSI" -> base
+        "MFI" -> when (base) {
+            "#20C997" -> "#4DA6FF"
+            "#FF647C" -> "#FF9F43"
+            "#FFC857" -> "#FFE082"
+            "#9B8AFB" -> "#B39DDB"
+            "#91A0B5" -> "#90CAF9"
+            else -> base
+        }
+        else -> base
+    }
 }
 
 @Composable
