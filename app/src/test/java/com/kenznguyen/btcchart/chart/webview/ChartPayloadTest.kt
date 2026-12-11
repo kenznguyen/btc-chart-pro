@@ -18,16 +18,16 @@ class ChartPayloadTest {
                 bbUpper = listOf(Double.NaN, 11.0),
                 bbMiddle = listOf(Double.NaN, 10.5),
                 bbLower = listOf(Double.NaN, 10.0),
-                bbPercentB = listOf(Double.NaN, 0.25),
                 adx = listOf(Double.NaN, 21.0),
                 plusDi = listOf(Double.NaN, 30.0),
                 minusDi = listOf(Double.NaN, 12.0),
-                mfiScaled = listOf(Double.NaN, 0.8),
-                pricePercentB = listOf(Double.NaN, 0.6),
                 mfiBProduct = listOf(Double.NaN, 0.7),
+                rsi = listOf(Double.NaN, 55.0),
                 bbVisible = true,
                 dmiVisible = false,
                 mfiBVisible = true,
+                rsiVisible = false,
+                volumeVisible = false,
                 lastClose = 11.0,
                 adxThreshold = 25.0,
                 dark = true,
@@ -44,11 +44,40 @@ class ChartPayloadTest {
         assertTrue(json.contains("\"adx\":[null,21.0]"))
         assertTrue(json.contains("\"plusDi\":[null,30.0]"))
         assertTrue(json.contains("\"minusDi\":[null,12.0]"))
-        assertTrue(json.contains("\"mfi\":[null,0.8]"))
-        assertTrue(json.contains("\"pricePercentB\":[null,0.6]"))
         assertTrue(json.contains("\"mfiBProduct\":[null,0.7]"))
-        assertTrue(json.contains("\"visible\":{\"bb\":true,\"dmi\":false,\"mfib\":true}"))
+        assertTrue(json.contains("\"rsi\":[null,55.0]"))
+        assertTrue(json.contains("\"visible\":{\"bb\":true,\"dmi\":false,\"mfib\":true,\"rsi\":false,\"volume\":false}"))
         assertTrue(json.contains("\"lastClose\":11.0"))
+    }
+
+    @Test
+    fun serializesVolumesAverageAndFlagsForTail() {
+        val candles = (1..3).map { LwcCandle(it * 1_000L, 10.0, 11.0, 9.0, 10.5, it * 100.0) }
+        val json = buildChartPayload(
+            ChartPayloadData(
+                candles = candles,
+                bbUpper = List(3) { 11.0 },
+                bbMiddle = List(3) { 10.5 },
+                bbLower = List(3) { 10.0 },
+                adx = List(3) { 20.0 },
+                plusDi = List(3) { 10.0 },
+                minusDi = List(3) { 5.0 },
+                mfiBProduct = List(3) { 0.5 },
+                bbVisible = true,
+                dmiVisible = true,
+                mfiBVisible = true,
+                lastClose = 10.5,
+                volumes = listOf(100.0, 200.0, 300.0),
+                volumeAverage = listOf(Double.NaN, 150.0, 200.0),
+                volumeFlags = listOf(0, 1, 2),
+                full = false,
+                tailStart = 2,
+            ),
+        )
+
+        assertTrue(json.contains("\"volumes\":[300.0]"))
+        assertTrue(json.contains("\"volumeAvg\":[200.0]"))
+        assertTrue(json.contains("\"volumeFlags\":[2]"))
     }
 
     @Test
@@ -57,17 +86,16 @@ class ChartPayloadTest {
             ChartPayloadData(
                 candles = listOf(LwcCandle(1_000L, 10.0, 11.0, 9.0, 10.5, 100.0)),
                 bbUpper = listOf(11.0), bbMiddle = listOf(10.5), bbLower = listOf(10.0),
-                bbPercentB = listOf(0.5), adx = listOf(21.0), plusDi = listOf(30.0),
-                minusDi = listOf(12.0), mfiScaled = listOf(0.8), pricePercentB = listOf(0.6),
+                adx = listOf(21.0), plusDi = listOf(30.0), minusDi = listOf(12.0),
                 mfiBProduct = listOf(0.7), bbVisible = true, dmiVisible = true, mfiBVisible = true,
                 lastClose = 10.5,
                 events = listOf(
-                    ChartEventMarker(1L, "LONG", "#20C997", "belowBar"),
+                    ChartEventMarker(1L, "LONG", "#20C997", "belowBar", "g1"),
                     ChartEventMarker(2L, "E-SL", "#FF647C", "aboveBar"),
                 ),
             ),
         )
-        assertTrue(json.contains("\"events\":[[1,\"LONG\",\"#20C997\",\"belowBar\"],[2,\"E-SL\",\"#FF647C\",\"aboveBar\"]]"))
+        assertTrue(json.contains("\"events\":[[1,\"LONG\",\"#20C997\",\"belowBar\",\"g1\"],[2,\"E-SL\",\"#FF647C\",\"aboveBar\",\"\"]]"))
     }
 
     @Test
@@ -76,8 +104,7 @@ class ChartPayloadTest {
             ChartPayloadData(
                 candles = listOf(LwcCandle(1_000L, 10.0, 11.0, 9.0, 10.5, 100.0)),
                 bbUpper = listOf(11.0), bbMiddle = listOf(10.5), bbLower = listOf(10.0),
-                bbPercentB = listOf(0.5), adx = listOf(21.0), plusDi = listOf(30.0),
-                minusDi = listOf(12.0), mfiScaled = listOf(0.8), pricePercentB = listOf(0.6),
+                adx = listOf(21.0), plusDi = listOf(30.0), minusDi = listOf(12.0),
                 mfiBProduct = listOf(0.7), bbVisible = true, dmiVisible = true, mfiBVisible = true,
                 lastClose = 10.5, focus = "mfib",
             ),
@@ -96,6 +123,7 @@ class ChartPayloadTest {
         assertTrue(json.contains("\"bbUpper\":[2.0]"))
         assertTrue(json.contains("\"adx\":[2.0]"))
         assertTrue(json.contains("\"mfiBProduct\":[2.0]"))
+        assertTrue(json.contains("\"rsi\":[2.0]"))
     }
 
     private fun payload(
@@ -109,13 +137,11 @@ class ChartPayloadTest {
                 bbUpper = candles.indices.map { it.toDouble() },
                 bbMiddle = candles.indices.map { it.toDouble() },
                 bbLower = candles.indices.map { it.toDouble() },
-                bbPercentB = candles.indices.map { it.toDouble() },
                 adx = candles.indices.map { it.toDouble() },
                 plusDi = candles.indices.map { it.toDouble() },
                 minusDi = candles.indices.map { it.toDouble() },
-                mfiScaled = candles.indices.map { it.toDouble() },
-                pricePercentB = candles.indices.map { it.toDouble() },
                 mfiBProduct = candles.indices.map { it.toDouble() },
+                rsi = candles.indices.map { it.toDouble() },
                 bbVisible = true,
                 dmiVisible = true,
                 mfiBVisible = true,

@@ -28,7 +28,7 @@ internal data class AlertSettings(
         if (side == "LONG" && !longEnabled) return false
         if (side == "SHORT" && !shortEnabled) return false
         val isEntry = kind.contains("ENTRY") || kind == "DCA"
-        val isExit = kind == "TAKE PROFIT" || kind.contains("SL")
+        val isExit = kind == "TAKE PROFIT" || kind == "LIQUIDATION" || kind.contains("SL")
         when (mode) {
             AlertMode.OFF -> return false
             AlertMode.ENTRY -> if (!isEntry) return false

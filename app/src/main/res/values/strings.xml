@@ -63,12 +63,15 @@
 
     <string name="indicator_bb">Bollinger Bands</string>
     <string name="indicator_bb_period">BB period</string>
-    <string name="indicator_dmi">DMI &amp; ADX</string>
+    <string name="indicator_dmi">ADX</string>
     <string name="indicator_adx_threshold">ADX threshold: %1$d</string>
     <string name="indicator_mfi_b" formatted="false">MFI &amp; %B</string>
     <string name="indicator_apply">Apply</string>
     <string name="indicator_section_bb">Bollinger Bands</string>
-    <string name="indicator_section_dmi">DMI &amp; ADX</string>
+    <string name="indicator_section_dmi">ADX</string>
     <string name="indicator_section_mfi_b" formatted="false">MFI &amp; %B</string>
+    <string name="indicator_section_volume_rsi">Volume &amp; RSI</string>
+    <string name="indicator_volume">Volume</string>
+    <string name="indicator_rsi">RSI</string>
     <string name="indicator_section_alerts">Cảnh báo chiến lược</string>
 </resources>

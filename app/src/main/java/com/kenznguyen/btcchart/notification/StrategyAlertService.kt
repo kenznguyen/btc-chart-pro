@@ -11,6 +11,8 @@ import com.kenznguyen.btcchart.data.CandleRepository
 import com.kenznguyen.btcchart.data.CandleStreamEvent
 import com.kenznguyen.btcchart.data.ConnectionState
 import com.kenznguyen.btcchart.data.binance.AppCandleStreams
+import com.kenznguyen.btcchart.data.binance.fetchFundingRates
+import okhttp3.OkHttpClient
 import com.kenznguyen.btcchart.domain.BtcUsdt
 import com.kenznguyen.btcchart.domain.Candle
 import com.kenznguyen.btcchart.domain.Timeframe
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.LinkedHashSet
+import java.util.Locale
 import java.util.TreeMap
 
 /**
@@ -51,6 +54,9 @@ internal suspend fun superviseStream(
     }
 }
 
+internal fun latestClosedOpenTime(candles: TreeMap<Long, Candle>): Long? =
+    candles.descendingMap().values.firstOrNull { it.isClosed }?.openTime
+
 /**
  * Keeps the Binance M15/H1 streams alive in the background and feeds every newly closed M15
  * candle to [StrategyEngine]. Emitted events become notifications; the service never places
@@ -69,6 +75,8 @@ class StrategyAlertService : Service() {
     @Volatile private var lastState = StrategyState()
     private var muteUntil = 0L
     private var lastMonitorAt = 0L
+    private val fundingClient = OkHttpClient()
+    @Volatile private var fundingRates: Map<Long, Double> = emptyMap()
 
     private val prefs by lazy { StrategyPrefs(SharedPreferenceStore(this.getSharedPreferences("strategy_state_v1", Context.MODE_PRIVATE))) }
 
@@ -111,6 +119,14 @@ class StrategyAlertService : Service() {
     }
 
     private fun monitor(): Job = scope.launch {
+        try {
+            val now = System.currentTimeMillis()
+            fundingRates = fetchFundingRates(
+                fundingClient, BtcUsdt.EXCHANGE_SYMBOL, now - 31L * 24 * 60 * 60 * 1000, now,
+            )
+        } catch (_: Exception) {
+            fundingRates = emptyMap()
+        }
         while (isActive) {
             try {
                 coroutineScope {
@@ -170,8 +186,10 @@ class StrategyAlertService : Service() {
 
     /** Runs the strategy over every newly closed M15 candle, exactly once per candle. */
     private fun evaluate() {
+        val newestClosed = synchronized(lock) { latestClosedOpenTime(m15) } ?: return
+        if (newestClosed <= lastEvaluatedM15) return
         val (m15List, h1List) = synchronized(lock) { m15.values.toList() to h1.values.toList() }
-        val closed = m15List.filter { it.isClosed }.sortedBy { it.openTime }
+        val closed = m15List.filter { it.isClosed }
         if (closed.size < MIN_WARMUP_CANDLES || h1List.none { it.isClosed }) return
         val latestClosed = closed.last().openTime
         if (latestClosed <= lastEvaluatedM15) return
@@ -180,7 +198,9 @@ class StrategyAlertService : Service() {
             // Warm up indicators on history but only act on the newest closed candle.
             state = state.copy(lastProcessedOpenTime = closed[closed.size - 2].openTime)
         }
-        val (next, events) = engine.processClosedCandles(m15List, h1List, state)
+        val (next, events) = engine.processClosedCandles(
+            m15List, h1List, state, fundingRatesByTime = fundingRates,
+        )
         prefs.saveState(next.toJson())
         lastState = next
         lastEvaluatedM15 = latestClosed
@@ -208,8 +228,15 @@ class StrategyAlertService : Service() {
         val qty = groups.sumOf { it.qty }
         val avg = if (qty > 0.0) groups.sumOf { it.avgEntry * it.qty } / qty else groups.first().avgEntry
         val price = latestPrice ?: avg
-        val roe = engine.roeFor(side, avg, price)
-        return side + " · " + groups.size + " nhóm · ROE " + "%.2f".format(roe) + "%"
+        val totalReserved = groups.sumOf { it.reservedMargin }
+        val roe = if (totalReserved > 0.0) {
+            groups.sumOf {
+                engine.roeFor(it.side, it.avgEntry, price, engine.leverageFor(it.source)) * it.reservedMargin
+            } / totalReserved
+        } else {
+            engine.roeFor(side, avg, price)
+        }
+        return side + " · " + groups.size + " nhóm · ROE " + String.format(Locale.US, "%.2f", roe) + "%"
     }
 
     private fun updateMonitor(force: Boolean = false) {
@@ -248,9 +275,6 @@ class StrategyAlertService : Service() {
         private const val MIN_WARMUP_CANDLES = 32
         private const val MONITOR_THROTTLE_MS = 5_000L
         private const val MAX_NOTIFIED_KEYS = 200
-        private const val STATE_KEY = "state_json"
-        private const val LAST_PRICE_KEY = "monitor_current_price"
-        private const val NOTIFIED_KEYS = "notified_event_keys"
 
         fun start(context: Context) {
             val intent = Intent(context, StrategyAlertService::class.java)

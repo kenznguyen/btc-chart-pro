@@ -8,19 +8,24 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -51,6 +56,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalUriHandler
@@ -86,13 +94,24 @@ import com.kenznguyen.btcchart.notification.clearAlertHistory
 import com.kenznguyen.btcchart.notification.loadAlertHistory
 import com.kenznguyen.btcchart.notification.loadAlertSettings
 import com.kenznguyen.btcchart.notification.saveAlertSettings
+import com.kenznguyen.btcchart.strategy.StrategyConfig
 import com.kenznguyen.btcchart.strategy.StrategyEvent
 import com.kenznguyen.btcchart.strategy.StrategyState
-import com.kenznguyen.btcchart.strategy.backfillStrategyEvents
+import com.kenznguyen.btcchart.strategy.ChartTradeInfo
+import com.kenznguyen.btcchart.strategy.StrategySourceStats
+import com.kenznguyen.btcchart.strategy.backfillChartRun
+import com.kenznguyen.btcchart.strategy.buildChartTradeInfos
+import com.kenznguyen.btcchart.strategy.buildStrategyStats
+import com.kenznguyen.btcchart.strategy.maxDrawdown
 import com.kenznguyen.btcchart.strategy.decodeEventCache
 import com.kenznguyen.btcchart.strategy.encodeEventCache
 import com.kenznguyen.btcchart.strategy.mergeStrategyEvents
+import com.kenznguyen.btcchart.strategy.resolveTradeInfos
+import com.kenznguyen.btcchart.strategy.WalkForwardWindow
+import com.kenznguyen.btcchart.strategy.tradeInfoRows
+import com.kenznguyen.btcchart.data.binance.fetchFundingRates
 import com.kenznguyen.btcchart.strategy.shouldBackfill
+import okhttp3.OkHttpClient
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -131,6 +150,33 @@ internal fun statusLabel(connectionState: ConnectionState, hasCandles: Boolean):
 internal fun latestClosedOpenTime(candles: List<Candle>): Long =
     candles.filter { it.isClosed }.maxOfOrNull { it.openTime } ?: 0L
 
+internal fun formatPositionSummary(
+    state: StrategyState,
+    maxGroups: Int = StrategyConfig().maxPyramidGroups,
+): String {
+    val reservedPct = if (state.balance > 0.0) {
+        state.totalReservedMargin / state.balance * 100.0
+    } else {
+        0.0
+    }
+    val sourceText = if (state.positions.isEmpty()) {
+        ""
+    } else {
+        val rsiCount = state.positions.count { it.source == "RSI" }
+        val mfiCount = state.positions.count { it.source == "MFI" }
+        " · R $rsiCount · M $mfiCount"
+    }
+    return String.format(
+        Locale.US,
+        "Đang mở %d/%d nhóm · Margin đã dùng %.0f%%%s · Số dư %.2f",
+        state.positions.size,
+        maxGroups,
+        reservedPct,
+        sourceText,
+        state.balance,
+    )
+}
+
 /** Default pair shown in the two-chart fullscreen dialog when it opens. */
 internal fun defaultDialogTimeframes(primary: Timeframe): Pair<Timeframe, Timeframe> =
     primary to (if (primary == Timeframe.M15) Timeframe.H1 else Timeframe.M15)
@@ -139,6 +185,11 @@ private const val MAX_CHART_EVENTS = 100
 
 internal fun limitStrategyEvents(events: List<StrategyEvent>, max: Int = MAX_CHART_EVENTS): List<StrategyEvent> =
     events.takeLast(max)
+
+internal fun initialReportEvents(
+    persisted: List<StrategyEvent>,
+    cached: List<StrategyEvent>,
+): List<StrategyEvent> = mergeStrategyEvents(persisted, cached)
 
 /** Candles for one timeframe, shared with the chart and the alert service. */
 @Composable
@@ -181,8 +232,56 @@ fun ChartScreen(
                 .getString("events_json", null),
         )
     }
-    var strategyEvents by remember { mutableStateOf(limitStrategyEvents(cachedEvents?.second ?: emptyList())) }
-    var lastBackfillM15 by remember { mutableStateOf(cachedEvents?.first ?: 0L) }
+    val persistedState = remember {
+        StrategyState.fromJson(
+            context.getSharedPreferences("strategy_state_v1", Context.MODE_PRIVATE)
+                .getString("state_json", null),
+        )
+    }
+    val initialEvents = remember(cachedEvents, persistedState) {
+        initialReportEvents(persistedState.recentEvents, cachedEvents?.events ?: emptyList())
+    }
+    val cachedReportReady = cachedEvents?.let {
+        it.stats.isNotEmpty() || it.tradeInfos.isNotEmpty() || it.equityCurve.size >= 2
+    } == true
+    var summaryState by remember { mutableStateOf(persistedState) }
+    var tradeInfos by remember {
+        mutableStateOf(
+            cachedEvents?.tradeInfos?.takeIf { it.isNotEmpty() }
+                ?: buildChartTradeInfos(
+                    initialEvents,
+                    persistedState.positions.associateBy { it.groupKey },
+                    persistedState.positions,
+                ),
+        )
+    }
+    var selectedTradeInfo by remember { mutableStateOf<ChartTradeInfo?>(null) }
+    var perfStats by remember {
+        mutableStateOf(
+            cachedEvents?.stats?.takeIf { it.isNotEmpty() }
+                ?: buildStrategyStats(initialEvents, emptyMap())
+        )
+    }
+    var equityCurve by remember { mutableStateOf(cachedEvents?.equityCurve ?: emptyList()) }
+    var walkForward by remember { mutableStateOf(cachedEvents?.walkForward ?: emptyList()) }
+    var showPerformance by remember { mutableStateOf(false) }
+    val fundingClient = remember { OkHttpClient() }
+    var pendingTradeInfos by remember { mutableStateOf<List<ChartTradeInfo>>(emptyList()) }
+    var showTradeChooser by remember { mutableStateOf(false) }
+    var strategyEvents by remember { mutableStateOf(limitStrategyEvents(cachedEvents?.events ?: emptyList())) }
+    var reportBackfilledForM15 by remember {
+        mutableStateOf(if (cachedReportReady) cachedEvents?.latestClosed ?: 0L else 0L)
+    }
+    val onMarkerClick: (List<String>) -> Unit = { keys ->
+        val infos = resolveTradeInfos(keys, tradeInfos, strategyEvents)
+        when (infos.size) {
+            1 -> selectedTradeInfo = infos.first()
+            else -> if (infos.isNotEmpty()) {
+                pendingTradeInfos = infos
+                showTradeChooser = true
+            }
+        }
+    }
     var fullscreen by remember { mutableStateOf<FullscreenMode?>(null) }
     var dialogTop by remember { mutableStateOf(state.selectedTimeframe) }
     var dialogBottom by remember {
@@ -224,26 +323,59 @@ fun ChartScreen(
     val currentM15 by rememberUpdatedState(m15Candles)
     val currentH1 by rememberUpdatedState(h1Candles)
     LaunchedEffect(latestClosedM15) {
-        if (!shouldBackfill(lastBackfillM15, latestClosedM15)) return@LaunchedEffect
+        if (!shouldBackfill(reportBackfilledForM15, latestClosedM15)) return@LaunchedEffect
         val started = System.currentTimeMillis()
-        val merged = withContext(Dispatchers.Default) {
-            val persisted = StrategyState.fromJson(
+        val outcome = withContext(Dispatchers.Default) {
+            val persistedFull = StrategyState.fromJson(
                 context.getSharedPreferences("strategy_state_v1", Context.MODE_PRIVATE)
                     .getString("state_json", null),
-            ).recentEvents
-            mergeStrategyEvents(persisted, backfillStrategyEvents(currentM15, currentH1))
+            )
+            val fundingRates = try {
+                val startMs = currentM15.firstOrNull()?.openTime ?: latestClosedM15
+                fetchFundingRates(fundingClient, BtcUsdt.EXCHANGE_SYMBOL, startMs, System.currentTimeMillis())
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            val run = backfillChartRun(currentM15, currentH1, fundingRatesByTime = fundingRates)
+            val persistedInfos = buildChartTradeInfos(
+                persistedFull.recentEvents,
+                persistedFull.positions.associateBy { it.groupKey },
+                persistedFull.positions,
+            )
+            val mergedInfos = (
+                persistedInfos.associateBy { it.groupKey } +
+                    run.tradeInfos.associateBy { it.groupKey }
+                ).values.sortedBy { it.entryTime ?: Long.MAX_VALUE }
+            Triple(
+                mergeStrategyEvents(persistedFull.recentEvents, run.events),
+                run.state,
+                mergedInfos,
+            ) to Triple(run.stats, run.equityCurve, run.walkForward)
         }
+        val merged = outcome.first.first
         if (BuildConfig.DEBUG) {
             Log.d(
                 "ChartScreen",
                 "backfill ${latestClosedM15}: ${merged.size} events in ${System.currentTimeMillis() - started}ms",
             )
         }
+        val stats = buildStrategyStats(merged, outcome.second.first.associate { it.source to it.fundingPaid })
         context.getSharedPreferences("chart_events_v1", Context.MODE_PRIVATE)
             .edit()
-            .putString("events_json", encodeEventCache(latestClosedM15, merged))
+            .putString(
+                "events_json",
+                encodeEventCache(
+                    latestClosedM15, merged, stats, outcome.second.second,
+                    outcome.first.third, outcome.second.third,
+                ),
+            )
             .apply()
-        lastBackfillM15 = latestClosedM15
+        reportBackfilledForM15 = latestClosedM15
+        summaryState = outcome.first.second
+        tradeInfos = outcome.first.third
+        perfStats = stats
+        equityCurve = outcome.second.second
+        walkForward = outcome.second.third
         strategyEvents = limitStrategyEvents(merged)
     }
 
@@ -291,42 +423,60 @@ fun ChartScreen(
     }
     val volumeText = formatVolume(volume24h(state.candles, System.currentTimeMillis()))
     val status = statusLabel(statusConnectionState, state.candles.isNotEmpty())
-    val uriHandler = LocalUriHandler.current
-
     Column(modifier = modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
-                text = stringResource(R.string.chart_symbol_short, BtcUsdt.DISPLAY_SYMBOL),
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = closeText,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (status == ChartStatus.ERROR || status == ChartStatus.OFFLINE ||
-                status == ChartStatus.RECONNECTING
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TextButton(onClick = viewModel::retry) {
-                    Text(stringResource(R.string.chart_retry))
+                Text(
+                    text = stringResource(R.string.chart_symbol_short, BtcUsdt.DISPLAY_SYMBOL),
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = closeText,
+                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (status == ChartStatus.ERROR || status == ChartStatus.OFFLINE ||
+                    status == ChartStatus.RECONNECTING
+                ) {
+                    TextButton(
+                        onClick = viewModel::retry,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(stringResource(R.string.chart_retry))
+                    }
                 }
-            }
-            TextButton(onClick = {
-                history = loadAlertHistory(context)
-                showHistory = true
-            }) {
-                Text(stringResource(R.string.chart_history))
-            }
-            TextButton(onClick = { showIndicators = true }) {
-                Text(stringResource(R.string.chart_indicators))
+                TextButton(
+                    onClick = {
+                        history = loadAlertHistory(context)
+                        showHistory = true
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.chart_history))
+                }
+                TextButton(
+                    onClick = { showIndicators = true },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.chart_indicators))
+                }
             }
         }
 
@@ -335,6 +485,22 @@ fun ChartScreen(
             onSelect = viewModel::onTimeframeSelected,
             modifier = Modifier.padding(horizontal = 12.dp),
         )
+
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).height(36.dp)
+                .clickable { showPerformance = true },
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = formatPositionSummary(summaryState),
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
 
         LwcChart(
             modifier = Modifier.fillMaxWidth().weight(1f),
@@ -358,34 +524,27 @@ fun ChartScreen(
                 fullscreen = mode
             },
             darkTheme = isSystemInDarkTheme(),
+            onMarkerClick = onMarkerClick,
         )
 
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = stringResource(state.selectedTimeframe.displayLabelRes()),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
             )
             Text(
                 text = stringResource(statusLabelRes(status)),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
             )
             Text(
                 text = stringResource(R.string.chart_volume, volumeText),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 maxLines = 1,
-            )
-            Text(
-                text = stringResource(R.string.chart_attribution),
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).clickable {
-                    uriHandler.openUri("https://www.tradingview.com/")
-                },
+                modifier = Modifier.weight(1f),
             )
             if (state.candles.isNotEmpty()) {
                 TextButton(onClick = { resetRequest += 1 }) {
@@ -433,6 +592,7 @@ fun ChartScreen(
                             events = strategyEvents,
                             darkTheme = isSystemInDarkTheme(),
                             onFullscreen = { fullscreen = null },
+                            onMarkerClick = onMarkerClick,
                         )
                         TimeframeSelector(
                             selected = dialogBottom,
@@ -449,6 +609,7 @@ fun ChartScreen(
                             events = strategyEvents,
                             darkTheme = isSystemInDarkTheme(),
                             onFullscreen = { fullscreen = null },
+                            onMarkerClick = onMarkerClick,
                         )
                     } else {
                         LwcChart(
@@ -459,6 +620,7 @@ fun ChartScreen(
                             focus = if (mode == FullscreenMode.DMI) "dmi" else "mfib",
                             darkTheme = isSystemInDarkTheme(),
                             onFullscreen = { fullscreen = null },
+                            onMarkerClick = onMarkerClick,
                         )
                     }
                 }
@@ -466,11 +628,44 @@ fun ChartScreen(
         }
     }
 
+    if (showTradeChooser) {
+        TradeChooserSheet(
+            infos = pendingTradeInfos,
+            onPick = { info ->
+                showTradeChooser = false
+                selectedTradeInfo = info
+            },
+            onDismiss = { showTradeChooser = false },
+        )
+    }
+
+    if (showPerformance) {
+        PerformanceSheet(
+            stats = perfStats,
+            equityCurve = equityCurve,
+            tradeInfos = tradeInfos,
+            walkForward = walkForward,
+            onPickTrade = { info ->
+                showPerformance = false
+                selectedTradeInfo = info
+            },
+            onDismiss = { showPerformance = false },
+        )
+    }
+
+    selectedTradeInfo?.let { info ->
+        TradeInfoSheet(info = info, onDismiss = { selectedTradeInfo = null })
+    }
+
     if (showIndicators) {
         IndicatorSheet(
             initial = settings,
             initialAlerts = alertSettings,
             onDismiss = { showIndicators = false },
+            onToggle = { next ->
+                settings = next
+                saveIndicatorSettings(context, next)
+            },
             onTestNotification = {
                 if (hasNotificationPermission(context)) {
                     StrategyAlertNotifier.notifyTest(context, state.candles.lastOrNull()?.close)
@@ -507,264 +702,6 @@ fun ChartScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AlertHistorySheet(
-    records: List<AlertRecord>,
-    onRefresh: () -> Unit,
-    onDismiss: () -> Unit,
-    onClear: () -> Unit,
-) {
-    // Alerts can arrive while the sheet is open; the stored history is cheap to re-read.
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(2_000)
-            onRefresh()
-        }
-    }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(),
-    ) {
-        val locale = LocalLocale.current.platformLocale
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = stringResource(R.string.alert_history_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onClear, enabled = records.isNotEmpty()) {
-                    Text(stringResource(R.string.alert_history_clear))
-                }
-            }
-            if (records.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.alert_history_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(vertical = 24.dp),
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    records.forEach { record ->
-                        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                            Text(
-                                text = record.kind + " · " + (record.side ?: "FLAT") + " · " +
-                                    String.format(Locale.US, "%,.2f", record.price),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            record.roePct?.let {
-                                Text(
-                                    text = "ROE " + String.format(Locale.US, "%+.2f%%", it),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            if (record.note.isNotBlank()) {
-                                Text(record.note, style = MaterialTheme.typography.bodySmall)
-                            }
-                            Text(
-                                text = SimpleDateFormat("HH:mm:ss dd/MM", locale)
-                                    .format(Date(record.postedAt)),
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                        HorizontalDivider()
-                    }
-                }
-            }
-            Button(
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            ) {
-                Text(stringResource(R.string.alert_history_close))
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun IndicatorSheet(
-    initial: IndicatorSettings,
-    initialAlerts: AlertSettings,
-    onDismiss: () -> Unit,
-    onTestNotification: () -> Unit,
-    onApply: (IndicatorSettings, AlertSettings) -> Unit,
-) {
-    var draft by remember { mutableStateOf(initial) }
-    var draftAlerts by remember { mutableStateOf(initialAlerts) }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.chart_indicators),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SectionTitle(R.string.indicator_section_bb)
-                ToggleRow(R.string.indicator_bb, draft.bbEnabled) {
-                    draft = draft.copy(bbEnabled = it)
-                }
-                LengthRow(R.string.indicator_bb_period, draft.bbPeriod) {
-                    draft = draft.copy(bbPeriod = it)
-                }
-
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-
-                SectionTitle(R.string.indicator_section_dmi)
-                ToggleRow(R.string.indicator_dmi, draft.dmiEnabled) {
-                    draft = draft.copy(dmiEnabled = it)
-                }
-                Text(
-                    text = stringResource(R.string.indicator_adx_threshold, draft.adxThreshold.toInt()),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Slider(
-                    value = draft.adxThreshold.toFloat(),
-                    onValueChange = { draft = draft.copy(adxThreshold = it.toDouble()) },
-                    valueRange = 0f..60f,
-                )
-
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-
-                SectionTitle(R.string.indicator_section_mfi_b)
-                ToggleRow(R.string.indicator_mfi_b, draft.mfiBEnabled) {
-                    draft = draft.copy(mfiBEnabled = it)
-                }
-
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-
-                SectionTitle(R.string.indicator_section_alerts)
-                Text(
-                    text = stringResource(R.string.alert_mode_label),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    AlertMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = draftAlerts.mode == mode,
-                            onClick = { draftAlerts = draftAlerts.copy(mode = mode) },
-                            label = { Text(stringResource(alertModeLabelRes(mode))) },
-                        )
-                    }
-                }
-                ToggleRow(R.string.alert_toggle_long, draftAlerts.longEnabled) {
-                    draftAlerts = draftAlerts.copy(longEnabled = it)
-                }
-                ToggleRow(R.string.alert_toggle_short, draftAlerts.shortEnabled) {
-                    draftAlerts = draftAlerts.copy(shortEnabled = it)
-                }
-                ToggleRow(R.string.alert_toggle_entry, draftAlerts.entryEnabled) {
-                    draftAlerts = draftAlerts.copy(entryEnabled = it)
-                }
-                ToggleRow(R.string.alert_toggle_dca, draftAlerts.dcaEnabled) {
-                    draftAlerts = draftAlerts.copy(dcaEnabled = it)
-                }
-                ToggleRow(R.string.alert_toggle_take_profit, draftAlerts.takeProfitEnabled) {
-                    draftAlerts = draftAlerts.copy(takeProfitEnabled = it)
-                }
-                ToggleRow(R.string.alert_toggle_soft_sl, draftAlerts.softSlEnabled) {
-                    draftAlerts = draftAlerts.copy(softSlEnabled = it)
-                }
-                ToggleRow(R.string.alert_toggle_emergency_sl, draftAlerts.emergencySlEnabled) {
-                    draftAlerts = draftAlerts.copy(emergencySlEnabled = it)
-                }
-                ToggleRow(R.string.alert_toggle_sound, draftAlerts.soundEnabled) {
-                    draftAlerts = draftAlerts.copy(soundEnabled = it)
-                }
-                ToggleRow(R.string.alert_toggle_vibration, draftAlerts.vibrationEnabled) {
-                    draftAlerts = draftAlerts.copy(vibrationEnabled = it)
-                }
-                OutlinedButton(
-                    onClick = onTestNotification,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.indicator_test_notification))
-                }
-            }
-            Button(
-                onClick = { onApply(draft.clamped(), draftAlerts) },
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            ) {
-                Text(stringResource(R.string.indicator_apply))
-            }
-        }
-    }
-}
-
-private fun alertModeLabelRes(mode: AlertMode): Int = when (mode) {
-    AlertMode.OFF -> R.string.alert_mode_off
-    AlertMode.ENTRY -> R.string.alert_mode_entry
-    AlertMode.EXIT -> R.string.alert_mode_exit
-    AlertMode.ALL -> R.string.alert_mode_all
-}
-
-@Composable
-private fun SectionTitle(labelRes: Int) {
-    Text(
-        text = stringResource(labelRes),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-    )
-}
-
-@Composable
-private fun ToggleRow(labelRes: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onChange(!checked) }
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = stringResource(labelRes),
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-        )
-        Switch(checked = checked, onCheckedChange = onChange)
-    }
-}
-
-@Composable
-private fun LengthRow(labelRes: Int, value: Int, onChange: (Int) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = stringResource(labelRes),
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f),
-        )
-        OutlinedTextField(
-            value = value.toString(),
-            onValueChange = { text -> text.toIntOrNull()?.let(onChange) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true,
-            modifier = Modifier.width(110.dp),
-        )
-    }
-}
 
 private fun statusLabelRes(status: ChartStatus): Int = when (status) {
     ChartStatus.LOADING -> R.string.chart_status_loading

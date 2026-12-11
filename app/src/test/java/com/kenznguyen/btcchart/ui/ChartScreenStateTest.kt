@@ -3,6 +3,10 @@ package com.kenznguyen.btcchart.ui
 import com.kenznguyen.btcchart.data.ConnectionState
 import com.kenznguyen.btcchart.domain.Timeframe
 import com.kenznguyen.btcchart.strategy.StrategyEvent
+import com.kenznguyen.btcchart.strategy.StrategyPosition
+import com.kenznguyen.btcchart.strategy.StrategyState
+import com.kenznguyen.btcchart.strategy.buildChartTradeInfos
+import com.kenznguyen.btcchart.strategy.buildStrategyStats
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -57,6 +61,46 @@ class ChartScreenStateTest {
         assertEquals(Timeframe.M15 to Timeframe.H1, defaultDialogTimeframes(Timeframe.M15))
         assertEquals(Timeframe.H1 to Timeframe.M15, defaultDialogTimeframes(Timeframe.H1))
         assertEquals(Timeframe.D1 to Timeframe.M15, defaultDialogTimeframes(Timeframe.D1))
+    }
+
+    @Test
+    fun positionSummaryCountsGroupsMarginAndSources() {
+        val state = StrategyState(
+            balance = 100.0,
+            positions = listOf(
+                StrategyPosition("LONG", 1.0, 100.0, 10.0, 0.0, 100.0, 1L, false, 1L, "RSI"),
+                StrategyPosition("SHORT", 1.0, 100.0, 15.0, 0.0, 100.0, 2L, false, 2L, "MFI"),
+            ),
+        )
+        assertEquals(
+            "Đang mở 2/10 nhóm · Margin đã dùng 25% · R 1 · M 1 · Số dư 100.00",
+            formatPositionSummary(state),
+        )
+        assertEquals(
+            "Đang mở 0/10 nhóm · Margin đã dùng 0% · Số dư 100.00",
+            formatPositionSummary(StrategyState()),
+        )
+    }
+
+    @Test
+    fun initialReportEventsUseCachedEventsWhenPersistedIsEmpty() {
+        val cached = listOf(
+            StrategyEvent("LONG ENTRY", "LONG", 100.0, 1_000L, groupKey = "g1", source = "RSI"),
+            StrategyEvent(
+                "TAKE PROFIT", "LONG", 105.0, 2_000L, 5.0,
+                netPnl = 2.0, fees = 0.1, groupKey = "g1", source = "RSI",
+            ),
+        )
+
+        val events = initialReportEvents(emptyList(), cached)
+        val infos = buildChartTradeInfos(events, emptyMap(), emptyList())
+        val stats = buildStrategyStats(events, emptyMap())
+
+        assertEquals(1, infos.size)
+        assertEquals("RSI", infos.single().source)
+        assertEquals("TAKE PROFIT", infos.single().exitKind)
+        assertEquals(1, stats.single().closes)
+        assertEquals(2.0, stats.single().netPnl, 0.0)
     }
 
     @Test

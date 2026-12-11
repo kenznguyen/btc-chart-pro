@@ -14,6 +14,8 @@ internal class LwcBridge(
     private val onCrosshair: (Int) -> Unit,
     private val onViewport: (Double, Double) -> Unit,
     private val onFullscreen: (String) -> Unit = {},
+    private val onChartClick: (Long) -> Unit = {},
+    private val onChartMarkerClick: (List<String>) -> Unit = {},
 ) {
     private val handler = Handler(Looper.getMainLooper())
 
@@ -46,6 +48,17 @@ internal class LwcBridge(
     @JavascriptInterface
     fun fullscreen(pane: String) {
         handler.post { onFullscreen(pane) }
+    }
+
+    @JavascriptInterface
+    fun chartClick(timeSeconds: Long) {
+        handler.post { onChartClick(timeSeconds) }
+    }
+
+    @JavascriptInterface
+    fun chartClickMarker(groupKeysCsv: String) {
+        val keys = groupKeysCsv.split(",").filter { it.isNotBlank() }
+        handler.post { onChartMarkerClick(keys) }
     }
 
     fun call(script: String) {

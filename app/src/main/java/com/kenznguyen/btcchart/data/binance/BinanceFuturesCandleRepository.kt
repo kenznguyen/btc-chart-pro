@@ -24,6 +24,9 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 
 /** Result of one REST history request. Failures are values, never thrown at the collector. */
@@ -302,9 +305,22 @@ internal class BinanceFuturesCandleRepository(
     }
 }
 
+internal fun writeCacheFile(file: File, rows: List<List<Any?>>, nowMs: Long) {
+    file.parentFile?.mkdirs()
+    val temp = File(file.parentFile, file.name + ".tmp")
+    val array = JSONArray()
+    rows.forEach { row -> array.put(JSONArray(row)) }
+    temp.writeText(JSONObject().put("fetchedAt", nowMs).put("rows", array).toString())
+    if (!temp.renameTo(file)) {
+        temp.copyTo(file, overwrite = true)
+        temp.delete()
+    }
+}
+
 /** Official USDⓈ-M REST/WSP endpoints; JSON stays isolated in [BinanceJson]. */
 internal class OkHttpCandleTransport(
     private val client: OkHttpClient,
+    private val cacheDir: File? = null,
 ) : CandleTransport {
 
     override suspend fun fetchKlines(
@@ -313,13 +329,19 @@ internal class OkHttpCandleTransport(
         limit: Int,
         nowMs: Long,
     ): CandleFetchResult {
+        readCache(symbol, interval, limit, nowMs, CACHE_FRESH_MS)?.let { cached ->
+            return CandleFetchResult.Success(cached)
+        }
         val rows = mutableListOf<List<Any?>>()
         var endTime = nowMs
         var remaining = limit
         while (remaining > 0) {
             val pageLimit = minOf(remaining, MAX_PAGE_LIMIT)
             when (val result = fetchPage(symbol, interval, pageLimit, endTime, nowMs)) {
-                is CandleFetchResult.Failure -> return result
+                is CandleFetchResult.Failure -> {
+                    val cached = readCache(symbol, interval, limit, nowMs, CACHE_FALLBACK_MS)
+                    return if (cached != null) CandleFetchResult.Success(cached) else result
+                }
                 is CandleFetchResult.Success -> {
                     if (result.rows.isEmpty()) break
                     rows.addAll(result.rows)
@@ -331,7 +353,43 @@ internal class OkHttpCandleTransport(
                 }
             }
         }
+        writeCache(symbol, interval, rows, nowMs)
         return CandleFetchResult.Success(rows)
+    }
+
+    private fun cacheFile(symbol: String, interval: Timeframe): File? =
+        cacheDir?.let { File(it, "klines_${symbol}_${interval.exchangeInterval}.json") }
+
+    private fun readCache(
+        symbol: String,
+        interval: Timeframe,
+        limit: Int,
+        nowMs: Long,
+        maxAgeMs: Long,
+    ): List<List<Any?>>? = try {
+        val file = cacheFile(symbol, interval) ?: return null
+        if (!file.exists()) {
+            null
+        } else {
+            val root = JSONObject(file.readText())
+            val fetchedAt = root.optLong("fetchedAt", 0L)
+            if (fetchedAt <= 0L || nowMs - fetchedAt > maxAgeMs) {
+                null
+            } else {
+                val rowsArray = root.optJSONArray("rows") ?: return null
+                BinanceJson.restKlines(rowsArray.toString())?.takeLast(limit)
+            }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun writeCache(symbol: String, interval: Timeframe, rows: List<List<Any?>>, nowMs: Long) {
+        try {
+            val file = cacheFile(symbol, interval) ?: return
+            writeCacheFile(file, rows, nowMs)
+        } catch (_: Exception) {
+        }
     }
 
     private suspend fun fetchPage(
@@ -436,7 +494,8 @@ internal class OkHttpCandleTransport(
     }
 
     companion object {
-        /** Binance rejects limit=1501; larger histories are fetched in pages. */
         private const val MAX_PAGE_LIMIT = 1500
+        private const val CACHE_FRESH_MS = 300_000L
+        private const val CACHE_FALLBACK_MS = 24L * 60 * 60 * 1000
     }
 }

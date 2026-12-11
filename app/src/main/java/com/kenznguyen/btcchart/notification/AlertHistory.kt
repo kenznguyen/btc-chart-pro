@@ -87,14 +87,16 @@ internal fun appendAlertHistory(context: Context, event: StrategyEvent) {
         note = event.note,
         source = event.source,
     )
-    val next = (listOf(record) + loadAlertHistory(context)).take(MAX_ALERT_HISTORY)
     synchronized(historyLock) {
+        val next = (listOf(record) + loadAlertHistory(context)).take(MAX_ALERT_HISTORY)
         prefs(context).edit().putString(HISTORY_KEY, formatAlertHistory(next)).apply()
     }
 }
 
 internal fun clearAlertHistory(context: Context) {
-    prefs(context).edit().remove(HISTORY_KEY).apply()
+    synchronized(historyLock) {
+        prefs(context).edit().remove(HISTORY_KEY).apply()
+    }
 }
 
 /** Alerts stay quiet until this wall-clock time (0 = not muted). */

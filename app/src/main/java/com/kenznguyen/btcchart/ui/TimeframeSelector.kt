@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -15,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -44,6 +46,9 @@ fun TimeframeSelector(
 ) {
     val entries = Timeframe.entries
     val current = entries.indexOf(selected)
+    val compact = LocalConfiguration.current.screenWidthDp < 360
+    val chipGap = if (compact) 4.dp else 8.dp
+    val chipPadding = if (compact) 6.dp else 10.dp
     Box(
         modifier
             .fillMaxWidth()
@@ -79,11 +84,11 @@ fun TimeframeSelector(
                 }
             },
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(chipGap)) {
             entries.forEach { timeframe ->
                 val isSelected = timeframe == selected
                 Surface(
-                    modifier = Modifier.clickable { onSelect(timeframe) },
+                    modifier = Modifier.heightIn(min = 48.dp).clickable { onSelect(timeframe) },
                     shape = RoundedCornerShape(8.dp),
                     color = if (isSelected) {
                         MaterialTheme.colorScheme.primaryContainer
@@ -93,7 +98,7 @@ fun TimeframeSelector(
                 ) {
                     Text(
                         text = stringResource(timeframe.displayLabelRes()),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = chipPadding, vertical = 14.dp),
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                         ),

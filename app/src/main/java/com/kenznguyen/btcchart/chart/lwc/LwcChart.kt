@@ -5,6 +5,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -12,9 +13,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -30,10 +33,13 @@ import com.kenznguyen.btcchart.chart.webview.LwcBridge
 import com.kenznguyen.btcchart.chart.webview.buildChartPayload
 import com.kenznguyen.btcchart.domain.Candle
 import com.kenznguyen.btcchart.domain.Timeframe
+import com.kenznguyen.btcchart.strategy.IndicatorPoint
 import com.kenznguyen.btcchart.strategy.StrategyEngine
 import com.kenznguyen.btcchart.strategy.StrategyEvent
 import com.kenznguyen.btcchart.ui.loadViewport
 import com.kenznguyen.btcchart.ui.saveViewport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal data class ChartHost(val webView: WebView, val bridge: LwcBridge)
 
@@ -63,13 +69,17 @@ private fun createChartHost(
     onCrosshair: (Int) -> Unit,
     onViewport: (Double, Double) -> Unit,
     onFullscreen: (String) -> Unit,
+    onChartClick: (Long) -> Unit,
+    onChartMarkerClick: (List<String>) -> Unit,
 ): ChartHost {
     lateinit var bridge: LwcBridge
     val webView = WebView(context).apply {
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = false
-        settings.allowUniversalAccessFromFileURLs = false
-        bridge = LwcBridge(this, onReady, onError, onOk, onCrosshair, onViewport, onFullscreen)
+        bridge = LwcBridge(
+            this, onReady, onError, onOk, onCrosshair, onViewport, onFullscreen, onChartClick,
+            onChartMarkerClick,
+        )
         addJavascriptInterface(bridge, "AppBridge")
         webViewClient = object : WebViewClient() {
             override fun onReceivedError(
@@ -96,6 +106,7 @@ private fun createChartHost(
  */
 internal fun strategyEventLabel(event: StrategyEvent): String {
     val kind = when {
+        event.kind.contains("LIQUID", ignoreCase = true) -> "LIQ"
         event.kind.contains("EMERGENCY", ignoreCase = true) -> "E-SL"
         event.kind.contains("SOFT SL", ignoreCase = true) -> "S-SL"
         event.kind.contains("TAKE", ignoreCase = true) -> "TP"
@@ -114,6 +125,7 @@ internal fun strategyEventLabel(event: StrategyEvent): String {
 
 internal fun strategyEventColor(event: StrategyEvent): String {
     val base = when {
+        event.kind.contains("LIQUID", ignoreCase = true) -> "#FF647C"
         event.kind.contains("SL", ignoreCase = true) -> "#FF647C"
         event.kind.contains("TAKE", ignoreCase = true) -> "#FFC857"
         event.kind.contains("DCA", ignoreCase = true) -> "#9B8AFB"
@@ -135,6 +147,47 @@ internal fun strategyEventColor(event: StrategyEvent): String {
     }
 }
 
+internal fun strategyEventMarkerPosition(event: StrategyEvent): String {
+    val isTakeProfit = event.kind.contains("TAKE", ignoreCase = true)
+    return if (event.side == "LONG") {
+        if (isTakeProfit) "aboveBar" else "belowBar"
+    } else {
+        if (isTakeProfit) "belowBar" else "aboveBar"
+    }
+}
+
+internal fun markerEventAt(
+    events: List<StrategyEvent>,
+    candles: List<Candle>,
+    timeMs: Long,
+): StrategyEvent? {
+    val candle = candles.firstOrNull { it.openTime == timeMs } ?: return null
+    fun rank(event: StrategyEvent): Int = when {
+        event.kind.contains("TAKE", ignoreCase = true) || event.kind.contains("SL") -> 0
+        event.kind.contains("DCA", ignoreCase = true) -> 2
+        else -> 1
+    }
+    return events.filter { event ->
+        candles.lastOrNull { it.openTime <= event.candleTime }?.openTime == candle.openTime
+    }.sortedWith(compareBy({ rank(it) }, { -it.candleTime })).firstOrNull()
+}
+
+internal fun limitMarkersPerCandle(
+    markers: List<ChartEventMarker>,
+    maxPerCandle: Int = 2,
+): List<ChartEventMarker> {
+    if (maxPerCandle <= 0) return emptyList()
+    fun rank(text: String): Int = when {
+        text.contains("TP") || text.contains("-SL") -> 0
+        text.contains("DCA") -> 2
+        else -> 1
+    }
+    return markers.groupBy { it.time }
+        .entries
+        .sortedBy { it.key }
+        .flatMap { (_, group) -> group.sortedBy { rank(it.text) }.take(maxPerCandle) }
+}
+
 @Composable
 internal fun LwcChart(
     candles: List<Candle>,
@@ -148,12 +201,15 @@ internal fun LwcChart(
     onFullscreen: (String) -> Unit = {},
     darkTheme: Boolean = false,
     onError: (String) -> Unit = {},
+    onMarkerClick: (List<String>) -> Unit = {},
 ) {
     val context = LocalContext.current
     var readyCount by remember { mutableIntStateOf(0) }
     var webError by remember { mutableStateOf<String?>(null) }
     var selectedIndex by remember { mutableIntStateOf(-1) }
     val currentInterval = remember { CurrentInterval() }
+    val latestEventsState = remember { mutableStateOf(events) }
+    val latestOrderedState = remember { mutableStateOf<List<Candle>>(emptyList()) }
     val host = remember {
         createChartHost(
             context = context,
@@ -171,19 +227,55 @@ internal fun LwcChart(
                 currentInterval.value?.let { saveViewport(context, it, from, to) }
             },
             onFullscreen = onFullscreen,
+            onChartClick = { timeSeconds ->
+                val event = markerEventAt(
+                    latestEventsState.value, latestOrderedState.value, timeSeconds * 1000L,
+                )
+                if (event != null && event.groupKey.isNotBlank()) {
+                    onMarkerClick(listOf(event.groupKey))
+                }
+            },
+            onChartMarkerClick = onMarkerClick,
         )
     }
 
     // One ordered, renderable list drives the candles and every overlay, so indexes stay aligned.
     val ordered = remember(candles) { validCandles(orderedCandles(candles)) }
+    SideEffect {
+        latestEventsState.value = events
+        latestOrderedState.value = ordered
+    }
     currentInterval.value = ordered.lastOrNull()?.interval
     val lwcCandles = remember(ordered) { ordered.map(::toLwcCandle) }
-    val bollinger = remember(ordered, settings.bbPeriod, settings.bbStdDev) {
-        ChartAnalytics.bollinger(ordered, settings.bbPeriod, settings.bbStdDev)
-    }
     val indicatorEngine = remember { StrategyEngine() }
-    val indicators = remember(ordered) { indicatorEngine.indicatorSeries(ordered) }
-    val selectedText = remember(selectedIndex, bollinger, indicators, lwcCandles) {
+    val indicatorKey = remember(ordered) {
+        listOf(
+            ordered.firstOrNull()?.interval,
+            ordered.firstOrNull()?.openTime,
+            ordered.lastOrNull()?.openTime,
+            ordered.size,
+            ordered.count { it.isClosed },
+        )
+    }
+    val indicatorData by produceState<Pair<List<BollingerPoint?>, List<IndicatorPoint>>?>(
+        null, indicatorKey, settings.bbPeriod, settings.bbStdDev,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            ChartAnalytics.bollinger(ordered, settings.bbPeriod, settings.bbStdDev) to
+                indicatorEngine.indicatorSeries(ordered)
+        }
+    }
+    val bollinger = indicatorData?.first ?: emptyList()
+    val indicators = indicatorData?.second ?: emptyList()
+    var volumeSnapshot by remember { mutableStateOf<Pair<List<LwcCandle>, VolumeSeriesData>?>(null) }
+    LaunchedEffect(lwcCandles) {
+        val computed = withContext(Dispatchers.Default) { volumeSeriesData(lwcCandles) }
+        volumeSnapshot = lwcCandles to computed
+    }
+    val volumeData = remember(volumeSnapshot, lwcCandles) {
+        volumeSnapshot?.takeIf { it.first == lwcCandles }?.second
+    }
+    val selectedText = remember(selectedIndex, bollinger, indicators, lwcCandles, settings) {
         val candle = lwcCandles.getOrNull(selectedIndex)
         val point = indicators.getOrNull(selectedIndex)
         val percentB = bollinger.getOrNull(selectedIndex)?.percentB
@@ -191,7 +283,26 @@ internal fun LwcChart(
             candle,
             percentB ?: Double.NaN,
             point?.mfiBProduct ?: Double.NaN,
+            point?.adx ?: Double.NaN,
+            rsi = point?.rsi ?: Double.NaN,
+            showPercentB = settings.bbEnabled,
+            showAdx = settings.dmiEnabled,
+            showMfiB = settings.mfiBEnabled,
+            showRsi = settings.rsiEnabled,
+            showVolume = settings.volumeEnabled,
         )
+    }
+    val latestText = remember(indicators, settings) {
+        indicators.lastOrNull()?.let { point ->
+            latestIndicatorLegend(
+                point.adx ?: Double.NaN,
+                point.mfiBProduct ?: Double.NaN,
+                rsi = point.rsi ?: Double.NaN,
+                showAdx = settings.dmiEnabled,
+                showMfiB = settings.mfiBEnabled,
+                showRsi = settings.rsiEnabled,
+            )
+        }
     }
 
     val sent = remember { SentChart() }
@@ -203,9 +314,10 @@ internal fun LwcChart(
                 time = candle.openTime / 1_000L,
                 text = strategyEventLabel(event),
                 color = strategyEventColor(event),
-                position = if (event.side == "LONG") "belowBar" else "aboveBar",
+                position = strategyEventMarkerPosition(event),
+                groupKey = event.groupKey,
             )
-        }.sortedBy { it.time }
+        }.sortedBy { it.time }.let { limitMarkersPerCandle(it) }
     }
 
     Box(modifier) {
@@ -214,13 +326,20 @@ internal fun LwcChart(
             factory = { host.webView },
         )
 
-        if (selectedText != null) {
-            Text(
-                text = selectedText,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 2,
-                modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
-            )
+        val overlayText = selectedText ?: latestText
+        if (overlayText != null) {
+            Column(modifier = Modifier.align(Alignment.TopStart).padding(4.dp)) {
+                Text(
+                    text = overlayText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 2,
+                )
+                Text(
+                    text = "R RSI · M MFI",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                )
+            }
         }
 
         if (isEmpty || lwcCandles.isEmpty() || webError != null) {
@@ -245,8 +364,16 @@ internal fun LwcChart(
         host.webView.loadUrl("file:///android_asset/lwc/index.html")
     }
 
-    LaunchedEffect(readyCount, ordered, settings, focus, events) {
+    LaunchedEffect(readyCount, ordered, settings, focus, events, bollinger, indicators, volumeData) {
         if (readyCount == 0) return@LaunchedEffect
+        if (bollinger.size != lwcCandles.size || indicators.size != lwcCandles.size) return@LaunchedEffect
+        val currentVolumeData = volumeData ?: return@LaunchedEffect
+        val volumes = currentVolumeData.volumes
+        val volumeAverage = currentVolumeData.average
+        val volumeFlags = currentVolumeData.flags
+        if (volumes.size != lwcCandles.size || volumeAverage.size != lwcCandles.size ||
+            volumeFlags.size != lwcCandles.size
+        ) return@LaunchedEffect
         if (sent.ready != readyCount) {
             // A reloaded page starts empty and needs the full history again.
             sent.ready = readyCount
@@ -264,18 +391,21 @@ internal fun LwcChart(
                 bbUpper = bollinger.map { it?.upper ?: Double.NaN },
                 bbMiddle = bollinger.map { it?.middle ?: Double.NaN },
                 bbLower = bollinger.map { it?.lower ?: Double.NaN },
-                bbPercentB = bollinger.map { it?.percentB ?: Double.NaN },
                 adx = indicators.map { it.adx ?: Double.NaN },
                 plusDi = indicators.map { it.plusDi ?: Double.NaN },
                 minusDi = indicators.map { it.minusDi ?: Double.NaN },
-                mfiScaled = indicators.map { it.mfiScaled ?: Double.NaN },
-                pricePercentB = indicators.map { it.pricePercentB ?: Double.NaN },
                 mfiBProduct = indicators.map { it.mfiBProduct ?: Double.NaN },
+                rsi = indicators.map { it.rsi ?: Double.NaN },
                 bbVisible = settings.bbEnabled,
                 dmiVisible = settings.dmiEnabled,
                 mfiBVisible = settings.mfiBEnabled,
+                rsiVisible = settings.rsiEnabled,
+                volumeVisible = settings.volumeEnabled,
                 lastClose = lastClose,
                 events = eventMarkers,
+                volumes = volumes,
+                volumeAverage = volumeAverage,
+                volumeFlags = volumeFlags,
                 focus = focus,
                 adxThreshold = settings.adxThreshold,
                 dark = darkTheme,

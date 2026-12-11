@@ -12,6 +12,7 @@
     bbPercentB: '#22D3EE',
     pricePercentB: '#60A5FA',
     combined: '#A3E635',
+    rsi: '#E879F9',
     zoneGreen: '#20C997',
     zoneRed: '#FF647C'
   };
@@ -22,19 +23,26 @@
   var SERIES_GROUP = {
     bbUpper: 'bb', bbMiddle: 'bb', bbLower: 'bb',
     adx: 'dmi',
-    bbPercentB: 'mfib', mfi: 'mfib', pricePercentB: 'mfib', mfiBProduct: 'mfib'
+    mfiBProduct: 'mfib',
+    rsi: 'rsi'
   };
 
   var chart = null;
   var candleSeries = null;
-  var eventMarkers = null;
+  var labelPrimitive = null;
+  var candleByTime = {};
   var lines = {};
   var dmiPane = null;
+  var volumePane = null;
+  var volumeSeries = null;
+  var volumeAvgSeries = null;
+  var volumeValueLine = null;
   var mfiBands = null;
   var adxBands = null;
   var adxPriceLine = null;
   var adxThreshold = null;
-  var lastDmiFactor = 0.45;
+  var lastDmiFactor = 0.38;
+  var lastVolumeFactor = 0.18;
   var priceLine = null;
   var times = [];
   var chartElement = null;
@@ -42,6 +50,13 @@
   var lastTapX = 0;
   var lastTapY = 0;
   var lastFullscreenAt = 0;
+  var pendingClickTimer = null;
+  var touchStartX = 0;
+  var touchStartY = 0;
+  var touchStartAt = 0;
+  var mouseDownX = 0;
+  var mouseDownY = 0;
+  var mouseDownAt = 0;
   var dailyBars = false;
   var darkTheme = null;
   var viewportTimer = null;
@@ -82,6 +97,12 @@
     });
   }
 
+  function formatAxisPrice(price) {
+    if (!isFinite(price)) return '';
+    if (Math.abs(price) >= 1000) return (price / 1000).toFixed(1) + 'K';
+    return price.toFixed(1);
+  }
+
   function formatTimeTick(time) {
     var d = new Date(time * 1000);
     if (dailyBars || (d.getHours() === 0 && d.getMinutes() === 0)) {
@@ -100,18 +121,22 @@
 
   function paneAtY(y) {
     try {
-      // y is measured from the top of the chart, so walk panes top-to-bottom.
-      var panes = chart.panes();
-      var priceHeight = panes[0].getHeight();
-      if (y < priceHeight) return 'price';
-      if (y < priceHeight + panes[1].getHeight()) return 'dmi';
-      return 'mfib';
+      var heights = chart.panes().map(function (pane) { return pane.getHeight(); });
+      if (window.LwcPane) {
+        return window.LwcPane.paneFromHeights(y, heights);
+      }
+      if (heights.length >= 3) {
+        if (y < heights[0]) return 'price';
+        if (y < heights[0] + heights[1] / 2) return 'dmi';
+        if (y < heights[0] + heights[1]) return 'mfib';
+        return 'price';
+      }
     } catch (e) {
-      var height = chartElement ? chartElement.clientHeight : 0;
-      if (height > 0 && y > height * 0.68) return 'mfib';
-      if (height > 0 && y > height * 0.38) return 'dmi';
-      return 'price';
     }
+    var height = chartElement ? chartElement.clientHeight : 0;
+    if (height > 0 && y > height * 0.38 && y < height * 0.53) return 'dmi';
+    if (height > 0 && y >= height * 0.53 && y < height * 0.68) return 'mfib';
+    return 'price';
   }
 
   function handleDouble(y) {
@@ -190,6 +215,118 @@
     return primitive;
   }
 
+  function LabelView(primitive) {
+    this.primitive = primitive;
+    this.items = [];
+  }
+
+  LabelView.prototype.update = function () {
+    var primitive = this.primitive;
+    if (!primitive.chart || !primitive.series) {
+      this.items = [];
+      primitive.hitBoxes = [];
+      return;
+    }
+    var timeScale = primitive.chart.timeScale();
+    var paneWidth = 0;
+    try { paneWidth = primitive.chart.panes()[0].getWidth(); } catch (e) { paneWidth = 0; }
+    var boxes = [];
+    this.items = primitive.items.map(function (item) {
+      var x = timeScale.timeToCoordinate(item.time);
+      if (x === null || x === undefined) return null;
+      var y = primitive.series.priceToCoordinate(item.price);
+      if (y === null || y === undefined) return null;
+      var width = 30 + item.text.length * 7.8;
+      var height = 24;
+      var left = x - width / 2;
+      if (paneWidth > 0) left = Math.max(4, Math.min(left, paneWidth - width - 4));
+      var top = item.position === 'aboveBar' ? y - height - 6 : y + 6;
+      boxes.push({
+        left: left - 6, top: top - 6, right: left + width + 6, bottom: top + height + 6,
+        groupKeys: item.groupKeys
+      });
+      return {
+        x: left, y: top, width: width, height: height, color: item.color, text: item.text,
+        fillColor: item.fillColor, textColor: item.textColor
+      };
+    }).filter(Boolean);
+    primitive.hitBoxes = boxes;
+  };
+
+  LabelView.prototype.renderer = function () {
+    var items = this.items;
+    return {
+      draw: function (target) {
+        target.useBitmapCoordinateSpace(function (scope) {
+          var ctx = scope.context;
+          var hx = scope.horizontalPixelRatio;
+          var hy = scope.verticalPixelRatio;
+          ctx.font = '600 ' + (13 * hx) + 'px sans-serif';
+          ctx.textBaseline = 'middle';
+          items.forEach(function (item) {
+            var x = item.x * hx;
+            var y = item.y * hy;
+            var w = item.width * hx;
+            var h = item.height * hy;
+            var r = 5 * hx;
+            ctx.beginPath();
+            ctx.moveTo(x + r, y);
+            ctx.lineTo(x + w - r, y);
+            ctx.arcTo(x + w, y, x + w, y + h, r);
+            ctx.lineTo(x + w, y + h - r);
+            ctx.arcTo(x + w, y + h, x, y + h, r);
+            ctx.lineTo(x + r, y + h);
+            ctx.arcTo(x, y + h, x, y, r);
+            ctx.lineTo(x, y + r);
+            ctx.arcTo(x, y, x + w, y, r);
+            ctx.closePath();
+            ctx.fillStyle = item.fillColor || 'rgba(17,24,39,0.82)';
+            ctx.fill();
+            ctx.strokeStyle = item.color;
+            ctx.lineWidth = 1.25 * hx;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(x + 10 * hx, y + h / 2, 4 * hx, 0, Math.PI * 2);
+            ctx.fillStyle = item.color;
+            ctx.fill();
+            ctx.fillStyle = item.textColor || '#FFFFFF';
+            ctx.fillText(item.text, x + 18 * hx, y + h / 2);
+          });
+        });
+      }
+    };
+  };
+
+  function createLabelPrimitive() {
+    var primitive = {
+      items: [],
+      hitBoxes: [],
+      chart: null,
+      series: null,
+      requestUpdate: null,
+      views: [],
+      setData: function (items) { this.items = items || []; },
+      paneViews: function () { return this.views; },
+      updateAllViews: function () {
+        this.views.forEach(function (view) { view.update(); });
+      },
+      attached: function (param) {
+        this.chart = param.chart;
+        this.series = param.series;
+        this.requestUpdate = param.requestUpdate;
+      },
+      detached: function () {
+        this.chart = null;
+        this.series = null;
+        this.requestUpdate = null;
+      },
+      updateWidth: function () {},
+      updateHeight: function () {}
+    };
+    primitive.views = [new LabelView(primitive)];
+    return primitive;
+  }
+
   function addLine(container, options) {
     return container.addSeries(LightweightCharts.LineSeries, Object.assign({
       lineWidth: 1,
@@ -228,9 +365,11 @@
         wickUpColor: COLORS.up,
         wickDownColor: COLORS.down,
         priceLineVisible: false,
-        lastValueVisible: false
+        lastValueVisible: false,
+        priceFormat: { type: 'custom', precision: 1, minMove: 0.1, formatter: formatAxisPrice }
       });
-      eventMarkers = LightweightCharts.createSeriesMarkers(candleSeries, []);
+      labelPrimitive = createLabelPrimitive();
+      candleSeries.attachPrimitive(labelPrimitive);
 
       // Main price pane: Bollinger Bands, no value labels on the price scale.
       lines.bbUpper = addLine(chart, { color: COLORS.bbUpper });
@@ -264,7 +403,40 @@
       });
       mfiBands = createBandPrimitive();
       lines.mfiBProduct.attachPrimitive(mfiBands);
-      dmiPane.setStretchFactor(0.45);
+      dmiPane.setStretchFactor(0.38);
+
+      volumePane = chart.addPane(true);
+      volumeSeries = volumePane.addSeries(LightweightCharts.HistogramSeries, {
+        priceScaleId: 'volume',
+        priceFormat: { type: 'volume' },
+        priceLineVisible: false,
+        lastValueVisible: false,
+        title: 'Vol'
+      });
+      volumeAvgSeries = volumePane.addSeries(LightweightCharts.AreaSeries, {
+        priceScaleId: 'volume',
+        lineColor: '#FACC15',
+        topColor: 'rgba(250,204,21,0.45)',
+        bottomColor: 'rgba(250,204,21,0.08)',
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: false
+      });
+      chart.priceScale('volume', 2).applyOptions({ scaleMargins: { top: 0.08, bottom: 0 } });
+      lines.rsi = addLine(volumePane, {
+        priceScaleId: 'rsi', color: COLORS.rsi, lineWidth: 2, title: 'RSI',
+        lastValueVisible: true,
+        priceFormat: { type: 'price', precision: 0, minMove: 1 }
+      });
+      chart.priceScale('rsi', 2).applyOptions({ position: 'left', scaleMargins: { top: 0.08, bottom: 0.08 } });
+      [30, 70].forEach(function (level) {
+        lines.rsi.createPriceLine({
+          price: level, color: '#475569', lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dotted,
+          axisLabelVisible: false, title: ''
+        });
+      });
+      volumePane.setStretchFactor(0.18);
 
       // Android system bars can change the viewport after init; keep the canvas inside it so
       // the time axis at the bottom of the chart stays visible.
@@ -285,22 +457,78 @@
         AppBridge.crosshair(index);
       });
 
+      function cancelPendingClick() {
+        if (pendingClickTimer !== null) {
+          clearTimeout(pendingClickTimer);
+          pendingClickTimer = null;
+        }
+      }
+      function scheduleChartClick(clientX, clientY) {
+        if (Date.now() - lastFullscreenAt < 600) return;
+        cancelPendingClick();
+        pendingClickTimer = setTimeout(function () {
+          pendingClickTimer = null;
+          var rect = element.getBoundingClientRect();
+          var x = clientX - rect.left;
+          var y = clientY - rect.top;
+          var boxes = labelPrimitive ? labelPrimitive.hitBoxes : [];
+          for (var i = 0; i < boxes.length; i++) {
+            var box = boxes[i];
+            if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+              if (box.groupKeys.length > 0) AppBridge.chartClickMarker(box.groupKeys.join(','));
+              return;
+            }
+          }
+          var logical = chart.timeScale().coordinateToLogical(x);
+          if (logical === null || logical === undefined) return;
+          var index = Math.round(logical);
+          if (index < 0 || index >= times.length) return;
+          AppBridge.chartClick(times[index]);
+        }, 350);
+      }
+
       element.addEventListener('dblclick', function (e) {
+        cancelPendingClick();
         handleDouble(e.clientY - element.getBoundingClientRect().top);
       });
       element.addEventListener('touchstart', function (e) {
         var touch = e.changedTouches[0];
         if (!touch) return;
+        touchStartX = touch.clientX;
+        touchStartY = touch.clientY;
+        touchStartAt = Date.now();
         var now = Date.now();
         var near = Math.abs(touch.clientX - lastTapX) < 30 &&
             Math.abs(touch.clientY - lastTapY) < 30;
         if (now - lastTapAt < 350 && near) {
           lastTapAt = 0;
+          cancelPendingClick();
           handleDouble(touch.clientY - element.getBoundingClientRect().top);
         } else {
           lastTapAt = now;
           lastTapX = touch.clientX;
           lastTapY = touch.clientY;
+        }
+      });
+      element.addEventListener('touchend', function (e) {
+        var touch = e.changedTouches[0];
+        if (!touch) return;
+        if (Date.now() - touchStartAt < 350 &&
+            Math.abs(touch.clientX - touchStartX) < 12 &&
+            Math.abs(touch.clientY - touchStartY) < 12) {
+          scheduleChartClick(touch.clientX, touch.clientY);
+        }
+      });
+      element.addEventListener('mousedown', function (e) {
+        mouseDownX = e.clientX;
+        mouseDownY = e.clientY;
+        mouseDownAt = Date.now();
+      });
+      element.addEventListener('mouseup', function (e) {
+        if (Date.now() - mouseDownAt < 350 &&
+            Math.abs(e.clientX - mouseDownX) < 12 &&
+            Math.abs(e.clientY - mouseDownY) < 12) {
+          scheduleChartClick(e.clientX, e.clientY);
         }
       });
 
@@ -405,20 +633,42 @@
         };
       });
       if (full) {
+        candleByTime = {};
         candleSeries.setData(candles);
       } else {
         candles.forEach(function (candle) { candleSeries.update(candle); });
       }
-      eventMarkers.setMarkers((payload.events || []).map(function (event) {
+      candles.forEach(function (candle) { candleByTime[candle.time] = candle; });
+      var markerGroups = {};
+      (payload.events || []).forEach(function (event) {
+        var key = event[0] + '|' + event[1] + '|' + event[3];
+        if (!markerGroups[key]) {
+          markerGroups[key] = {
+            time: event[0], text: event[1], color: event[2], position: event[3],
+            count: 0, groupKeys: []
+          };
+        }
+        markerGroups[key].count += 1;
+        if (event[4]) markerGroups[key].groupKeys.push(event[4]);
+      });
+      var labelItems = Object.keys(markerGroups).map(function (key) {
+        var group = markerGroups[key];
+        var candle = candleByTime[group.time];
+        if (!candle) return null;
         return {
-          time: event[0],
-          position: event[3],
-          shape: 'circle',
-          color: event[2],
-          text: event[1],
-          size: 1
+          time: group.time,
+          text: group.count > 1 ? group.text + ' x' + group.count : group.text,
+          color: group.color,
+          position: group.position,
+          price: group.position === 'aboveBar' ? candle.high : candle.low,
+          groupKeys: group.groupKeys,
+          fillColor: payload.dark ? 'rgba(17,24,39,0.82)' : 'rgba(255,255,255,0.92)',
+          textColor: payload.dark ? '#FFFFFF' : '#111827'
         };
-      }));
+      }).filter(Boolean);
+      labelPrimitive.setData(labelItems);
+      labelPrimitive.updateAllViews();
+      if (labelPrimitive.requestUpdate) labelPrimitive.requestUpdate();
 
       // Tail updates start at `from`, so seed the first comparison with the last ADX we saw.
       var previousAdx = full ? null : lastAdxValue;
@@ -458,6 +708,55 @@
       adxBands.updateAllViews();
       if (adxBands.requestUpdate) adxBands.requestUpdate();
 
+      var volumes = payload.volumes || [];
+      var averages = payload.volumeAvg || [];
+      var flags = payload.volumeFlags || [];
+      var flagColors = [null, '#FACC15', '#F97316', '#A855F7'];
+      var volumePoints = volumes.map(function (value, i) {
+        var flag = flags[i] || 0;
+        var candle = candles[i];
+        return {
+          time: updateTimes[i],
+          value: value,
+          color: flagColors[flag] ||
+            (candle && candle.close >= candle.open ? '#22C55E' : '#EF4444')
+        };
+      }).filter(function (point) { return isFinite(point.value); });
+      if (full) {
+        volumeSeries.setData(volumePoints);
+        volumeAvgSeries.setData(lineData(updateTimes, averages));
+      } else {
+        volumePoints.forEach(function (point) { volumeSeries.update(point); });
+        lineData(updateTimes, averages).forEach(function (point) {
+          if (point.value !== undefined) volumeAvgSeries.update(point);
+        });
+      }
+      volumeSeries.applyOptions({ visible: payload.visible.volume !== false });
+      volumeAvgSeries.applyOptions({ visible: payload.visible.volume !== false });
+      var lastVolume = null;
+      for (var v = volumes.length - 1; v >= 0; v--) {
+        if (volumes[v] !== undefined && isFinite(volumes[v])) {
+          lastVolume = volumes[v];
+          break;
+        }
+      }
+      if (lastVolume !== null && payload.visible.volume !== false) {
+        if (volumeValueLine !== null) {
+          volumeValueLine.applyOptions({ price: lastVolume });
+        } else {
+          volumeValueLine = volumeSeries.createPriceLine({
+            price: lastVolume,
+            color: '#FACC15',
+            lineWidth: 2,
+            axisLabelVisible: true,
+            title: 'Vol'
+          });
+        }
+      } else if (volumeValueLine !== null) {
+        volumeSeries.removePriceLine(volumeValueLine);
+        volumeValueLine = null;
+      }
+
       if (adxThreshold !== payload.adxThreshold) {
         if (adxPriceLine !== null) lines.adx.removePriceLine(adxPriceLine);
         adxPriceLine = lines.adx.createPriceLine({
@@ -472,25 +771,33 @@
       }
 
       var focus = payload.focus || '';
-      var paneFactor = 0.45;
+      var paneFactor = 0.38;
       if (payload.visible.dmi === false && payload.visible.mfib === false) paneFactor = 0;
       else if (focus === 'dmi' || focus === 'mfib') paneFactor = 0.70;
       if (paneFactor !== lastDmiFactor) {
         dmiPane.setStretchFactor(paneFactor);
         lastDmiFactor = paneFactor;
       }
+      var volumeFactor = (payload.visible.volume === false && payload.visible.rsi === false) ? 0 : 0.18;
+      if (volumeFactor !== lastVolumeFactor) {
+        volumePane.setStretchFactor(volumeFactor);
+        lastVolumeFactor = volumeFactor;
+      }
 
-      if (priceLine !== null) {
+      if (payload.lastClose !== null) {
+        if (priceLine !== null) {
+          priceLine.applyOptions({ price: payload.lastClose });
+        } else {
+          priceLine = candleSeries.createPriceLine({
+            price: payload.lastClose,
+            color: COLORS.down,
+            axisLabelVisible: true,
+            title: ''
+          });
+        }
+      } else if (priceLine !== null) {
         candleSeries.removePriceLine(priceLine);
         priceLine = null;
-      }
-      if (payload.lastClose !== null) {
-        priceLine = candleSeries.createPriceLine({
-          price: payload.lastClose,
-          color: COLORS.down,
-          axisLabelVisible: true,
-          title: ''
-        });
       }
       AppBridge.ok();
     } catch (e) {

@@ -13,6 +13,7 @@ import androidx.lifecycle.ViewModelProvider
 import com.kenznguyen.btcchart.data.binance.AppCandleStreams
 import com.kenznguyen.btcchart.ui.ChartScreen
 import com.kenznguyen.btcchart.ui.ChartViewModel
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     // lifecycle-viewmodel-compose is not on the generated classpath, so the Compose viewModel()
@@ -32,6 +33,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppCandleStreams.cacheDir = File(cacheDir, "klines").apply { mkdirs() }
         enableEdgeToEdge()
         setContent {
             MaterialTheme(

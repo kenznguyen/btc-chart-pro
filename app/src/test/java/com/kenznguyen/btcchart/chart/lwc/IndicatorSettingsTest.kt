@@ -15,6 +15,8 @@ class IndicatorSettingsTest {
             dmiEnabled = true,
             adxThreshold = 25.0,
             mfiBEnabled = false,
+            rsiEnabled = false,
+            volumeEnabled = true,
         )
         assertEquals(settings, IndicatorSettings.fromStorageString(settings.toStorageString()))
     }
@@ -49,7 +51,17 @@ class IndicatorSettingsTest {
         assertFalse(parsed.bbEnabled)
         assertFalse(parsed.dmiEnabled)
         assertFalse(parsed.mfiBEnabled)
+        assertTrue(parsed.rsiEnabled)
+        assertTrue(parsed.volumeEnabled)
         assertTrue(parsed.clamped() == parsed)
+    }
+
+    @Test
+    fun v4StorageParsesRsiAndVolumeToggles() {
+        val parsed = IndicatorSettings.fromStorageString("v4;true;20;2.0;true;20.0;true;false;true")
+        assertFalse(parsed.rsiEnabled)
+        assertTrue(parsed.volumeEnabled)
+        assertTrue(parsed.bbEnabled)
     }
 
     @Test

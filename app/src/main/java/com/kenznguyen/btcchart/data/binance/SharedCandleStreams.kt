@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.shareIn
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
@@ -72,13 +73,14 @@ internal class SharedCandleStreams(
 
 /** Process-wide instance used by the chart and the alert service. */
 internal object AppCandleStreams : CandleRepository {
+    @Volatile var cacheDir: File? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val delegate: SharedCandleStreams by lazy {
+        val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
         SharedCandleStreams(
             repository = BinanceFuturesCandleRepository(
-                // OkHttp disables read timeouts for WebSocket readers; ping keeps silent
-                // half-open sockets detectable so a dead connection surfaces as onFailure.
-                OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build(),
+                client = client,
+                transport = OkHttpCandleTransport(client, cacheDir),
             ),
             scope = scope,
         )
